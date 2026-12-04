@@ -1,0 +1,17 @@
+**
+!Dockerfile
+!tbot-store/
+!tbot-store/package.json
+!tbot-store/package-lock.json
+!tbot-store/tsconfig.base.json
+!tbot-store/apps/
+!tbot-store/apps/web/**
+!tbot-store/apps/worker/**
+!tbot-store/packages/
+!tbot-store/packages/shared/**
+**/node_modules
+**/dist
+**/.env*
+**/.dev.vars*
+**/.local-db.json
+**/.wrangler

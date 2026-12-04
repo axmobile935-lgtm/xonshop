@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node --import tsx src/dev-server.ts",
     "dev:watch": "tsx watch src/dev-server.ts",
-    "build": "tsc --noEmit",
+    "build": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit false --outDir dist",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit"
   },
