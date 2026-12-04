@@ -1,0 +1,36 @@
+name = "tbot-store-worker"
+main = "src/index.ts"
+compatibility_date = "2025-05-01"
+workers_dev = true
+
+[assets]
+directory = "../web/dist"
+not_found_handling = "single-page-application"
+run_worker_first = true
+binding = "ASSETS"
+
+[[durable_objects.bindings]]
+name = "STORE"
+class_name = "StoreObject"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["StoreObject"]
+
+[vars]
+STORE_NAME = "Nuqta tech"
+STORE_LOGO_TEXT = "Nuqta tech"
+STORE_ACCENT = "#b74615"
+STORE_ACCENT_BRIGHT = "#ffae75"
+DEFAULT_USD_TO_UZS_RATE = "12600"
+DEV_MOCK_AUTH = "false"
+TELEGRAM_BOT_USERNAME = "axmobile_bot"
+
+# Periodic job every 5 minutes: release expired stock reservations & retry notification outbox
+[triggers]
+crons = ["*/5 * * * *"]
+
+# Optional R2 bucket for private payment receipts & product media (enable after owner approves R2)
+# [[r2_buckets]]
+# binding = "MEDIA_BUCKET"
+# bucket_name = "tbot-store-media"

@@ -1,0 +1,12 @@
+node_modules/
+dist/
+.env
+.env.local
+.dev.vars
+.wrangler/
+rasmlar/
+test-results/
+playwright-report/
+*.log
+.DS_Store
+apps/worker/.local-db.json

@@ -1,0 +1,11 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Deny all direct client access by default.
+    // All authorization is enforced in the Cloudflare Worker API
+    // using a minimal-privilege service account.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

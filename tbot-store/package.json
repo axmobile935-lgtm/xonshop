@@ -1,0 +1,28 @@
+{
+  "name": "tbot-store-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "packages/shared",
+    "apps/worker",
+    "apps/web"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace=apps/worker & npm run dev --workspace=apps/web",
+    "dev:worker": "npm run dev --workspace=apps/worker",
+    "dev:web": "npm run dev --workspace=apps/web",
+    "seed:demo": "tsx scripts/seed-demo.ts",
+    "lint": "npm run lint --workspace=packages/shared && npm run lint --workspace=apps/worker && npm run lint --workspace=apps/web",
+    "typecheck": "npm run typecheck --workspace=packages/shared && npm run typecheck --workspace=apps/worker && npm run typecheck --workspace=apps/web",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
+    "build": "npm run build --workspace=packages/shared && npm run build --workspace=apps/worker && npm run build --workspace=apps/web",
+    "deploy:dry-run": "npm run build && wrangler deploy --dry-run --config apps/worker/wrangler.toml"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
