@@ -23,6 +23,13 @@ export interface TelegramWebApp {
     notificationOccurred: (type: 'success' | 'warning' | 'error') => void;
   };
   openLink?: (url: string) => void;
+  setHeaderColor?: (color: string) => void;
+  setBackgroundColor?: (color: string) => void;
+  setBottomBarColor?: (color: string) => void;
+  colorScheme?: 'light' | 'dark';
+  isVersionAtLeast?: (version: string) => boolean;
+  disableVerticalSwipes?: () => void;
+  requestContact?: (callback: (shared: boolean, data?: { response?: string }) => void) => void;
   openTelegramLink?: (url: string) => void;
 }
 
@@ -39,9 +46,40 @@ export function initTelegramSdk() {
   try {
     tg.ready();
     tg.expand();
+    if (tg.isVersionAtLeast?.('7.7')) tg.disableVerticalSwipes?.();
   } catch {
     // ignore outside Telegram
   }
+}
+
+/** Match Telegram's native header/background to the store theme so the Mini App feels native. */
+export function syncTelegramChrome() {
+  const tg = getTelegramWebApp();
+  if (!tg) return;
+  const styles = getComputedStyle(document.documentElement);
+  const bg = styles.getPropertyValue('--bg').trim();
+  const bar = styles.getPropertyValue('--card').trim();
+  try {
+    if (!tg.isVersionAtLeast?.('6.1')) return;
+    if (bg.startsWith('#')) tg.setBackgroundColor?.(bg);
+    if (bar.startsWith('#')) tg.setHeaderColor?.(bar);
+    if (bar.startsWith('#') && tg.isVersionAtLeast?.('7.10')) tg.setBottomBarColor?.(bar);
+  } catch {
+    // older clients ignore colour APIs
+  }
+}
+
+/** Opens Telegram's native "share your phone number" prompt. */
+export function requestPhoneContact(): Promise<{ status: 'shared' | 'declined' | 'unsupported'; contact?: string }> {
+  const tg = getTelegramWebApp();
+  if (!tg?.requestContact || !tg.isVersionAtLeast?.('6.9')) return Promise.resolve({ status: 'unsupported' });
+  return new Promise((resolve) => {
+    try {
+      tg.requestContact!((shared, data) => resolve(shared ? { status: 'shared', contact: data?.response } : { status: 'declined' }));
+    } catch {
+      resolve({ status: 'unsupported' });
+    }
+  });
 }
 
 export function triggerHaptic(style: 'light' | 'medium' | 'heavy' = 'light') {

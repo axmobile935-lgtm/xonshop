@@ -1,6 +1,7 @@
 import { createApp, runScheduledTasks, type WorkerEnv } from './app.js';
 import { MemoryStoreRepository } from './db/memory-repo.js';
-import { DEMO_PHONE } from './db/seed-data.js';
+import { FirestoreRestClient } from './db/firestore-rest.js';
+import { firestoreConfigFromEnv } from './db/repository.js';
 
 interface DeploymentEnv extends WorkerEnv {
   STORE: DurableObjectNamespace;
@@ -14,7 +15,7 @@ class DurableStoreRepository extends MemoryStoreRepository {
   private readonly sql: SqlStorage;
 
   constructor(private readonly storage: DurableObjectStorage, allowDemoPayments: boolean) {
-    super(true);
+    super(true, allowDemoPayments);
     this.sql = storage.sql;
     this.sql.exec('CREATE TABLE IF NOT EXISTS store_snapshot (part INTEGER PRIMARY KEY, data BLOB NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS receipts (key TEXT, part INTEGER, mime TEXT, data BLOB, PRIMARY KEY (key, part))');
@@ -24,10 +25,7 @@ class DurableStoreRepository extends MemoryStoreRepository {
     for (const row of rows) snapshot += decoder.decode(row.data, { stream: true });
     snapshot += decoder.decode();
     if (snapshot) this.importSnapshot(JSON.parse(snapshot));
-    if (!this.products.has(DEMO_PHONE.product.id)) {
-      this.products.set(DEMO_PHONE.product.id, structuredClone(DEMO_PHONE.product));
-      for (const variant of DEMO_PHONE.variants) this.variants.set(variant.id, structuredClone(variant));
-    }
+    this.ensureSamples();
     if (!allowDemoPayments && this.settings.paymentCards.every((card) => !card.enabled || card.holderName === 'DEMO MERCHANT')) {
       this.settings.paymentCardsEnabled = false;
     }
@@ -77,9 +75,13 @@ export class StoreObject {
   private readonly app: ReturnType<typeof createApp>;
   private queue: Promise<unknown> = Promise.resolve();
   private snapshot: string;
+  private readonly firestore?: FirestoreRestClient;
+  private initialized = false;
 
   constructor(private readonly state: DurableObjectState, private readonly env: DeploymentEnv) {
     this.repo = new DurableStoreRepository(state.storage, env.DEV_MOCK_AUTH === 'true');
+    const config = firestoreConfigFromEnv(env);
+    if (config) this.firestore = new FirestoreRestClient(config);
     this.snapshot = this.repo.serialize();
     this.app = createApp(this.repo, () => env);
   }
@@ -91,6 +93,18 @@ export class StoreObject {
 
   fetch(request: Request) {
     const result = this.queue.then(async () => {
+      if (!this.initialized) {
+        if (this.firestore) {
+          const firestoreSnapshot = await this.firestore.getJsonDocument('store', 'state');
+          if (firestoreSnapshot) {
+            this.snapshot = JSON.stringify(firestoreSnapshot);
+            this.repo.restore(this.snapshot);
+          } else {
+            await this.firestore.setJsonDocument('store', 'state', JSON.parse(this.snapshot));
+          }
+        }
+        this.initialized = true;
+      }
       const before = this.snapshot;
       try {
         const response = new URL(request.url).pathname === CRON_PATH
@@ -103,11 +117,18 @@ export class StoreObject {
         if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
           const after = this.repo.serialize();
           if (after !== before) {
-            this.repo.persist(after);
+            if (this.firestore) {
+              await this.firestore.setJsonDocument('store', 'state', JSON.parse(after));
+            } else {
+              this.repo.persist(after);
+            }
             this.snapshot = after;
           }
         }
-        if (request.method === 'POST' && new URL(request.url).pathname === '/api/orders' && response.status === 201) {
+        // Deliver queued Telegram messages (new order, receipt, status change) right away.
+        if (request.method === 'POST' && response.ok
+          && /^\/api\/(orders(\/[^/]+\/receipt)?|admin\/orders\/[^/]+\/action|telegram\/webhook)$/.test(new URL(request.url).pathname)
+          && (await this.repo.listPendingNotifications()).length) {
           await this.state.storage.setAlarm(Date.now()).catch(() => undefined);
         }
         return response;
@@ -126,7 +147,8 @@ export default {
     if (!new URL(request.url).pathname.startsWith('/api/')) {
       return env.ASSETS.fetch(request);
     }
-    if (!env.SESSION_SECRET || !env.TELEGRAM_WEBHOOK_SECRET) {
+    const firebaseConfigured = env.FIREBASE_PROJECT_ID || env.FIREBASE_CLIENT_EMAIL || env.FIREBASE_PRIVATE_KEY;
+    if (!env.SESSION_SECRET || !env.TELEGRAM_WEBHOOK_SECRET || (firebaseConfigured && !firestoreConfigFromEnv(env))) {
       return new Response('Service configuration incomplete', { status: 503 });
     }
     return env.STORE.get(env.STORE.idFromName('main')).fetch(request);

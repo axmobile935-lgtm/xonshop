@@ -1,0 +1,9 @@
+{
+  "$schema": "./node_modules/@tgcloud/cli/schema/tgcloud.json",
+  // The Mini App front-end (built by `npm run build --workspace=apps/web`).
+  "static": {
+    "source": "apps/web/dist",
+    "spa": true,
+    "immutable": ["/assets/*"]
+  }
+}

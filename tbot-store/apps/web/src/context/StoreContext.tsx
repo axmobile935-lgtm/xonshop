@@ -12,7 +12,7 @@ import {
   type WishItem,
 } from '@tbot/shared';
 import { api, getSessionToken, setSessionToken } from '../lib/api';
-import { getTelegramWebApp, initTelegramSdk, triggerHaptic } from '../lib/telegram';
+import { getTelegramWebApp, initTelegramSdk, syncTelegramChrome, triggerHaptic } from '../lib/telegram';
 
 const GUEST_CART_KEY = 'tbot_guest_cart_v1';
 const GUEST_FAV_KEY = 'tbot_guest_fav_v1';
@@ -33,6 +33,7 @@ interface StoreContextValue {
   setSelectedModelId: (modelId: string | undefined) => void;
   user: UserProfile | null;
   isAuthenticated: boolean;
+  authError: boolean;
   loginWithTelegramOrMock: () => Promise<void>;
   logout: () => void;
   settings: PublicStoreSettings | undefined;
@@ -74,6 +75,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     () => localStorage.getItem(GUEST_MODEL_KEY) || undefined
   );
   const [user, setUser] = useState<UserProfile | null>(null);
+  const [authError, setAuthError] = useState(false);
   const [cart, setCart] = useState<CartItem[]>(() => readJsonStorage<CartItem[]>(GUEST_CART_KEY, []));
   const [favorites, setFavorites] = useState<string[]>(() => readJsonStorage<string[]>(GUEST_FAV_KEY, []));
   const [wishes, setWishes] = useState<WishItem[]>([]);
@@ -97,6 +99,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     localStorage.setItem(GUEST_THEME_KEY, theme);
+    syncTelegramChrome();
   }, [theme]);
 
   useEffect(() => {
@@ -120,6 +123,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     } catch {
       setSessionToken(null);
       setUser(null);
+      setAuthError(true);
     }
   }, []);
 
@@ -135,9 +139,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [refreshMe]);
 
   const loginWithTelegramOrMock = useCallback(async () => {
+    setAuthError(false);
     const tg = getTelegramWebApp();
     if (tg?.initData) {
-      const res = await api.authTelegram(tg.initData);
+      const res = await api.authTelegram(tg.initData).catch((error) => {
+        setAuthError(true);
+        throw error;
+      });
       setSessionToken(res.token);
       setUser(res.user);
       await mergeGuestCartOnLogin();
@@ -285,6 +293,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         setSelectedModelId,
         user,
         isAuthenticated: Boolean(user),
+        authError,
         loginWithTelegramOrMock,
         logout,
         settings,

@@ -18,9 +18,15 @@ export default {
         accent: 'var(--accent)',
         'accent-bright': 'var(--accent-bright)',
         'accent-glow': 'var(--accent-glow)',
+        'accent-soft': 'var(--accent-soft)',
+        gold: 'var(--gold)',
+        'gold-soft': 'var(--gold-soft)',
+      },
+      boxShadow: {
+        card: 'var(--shadow-card)',
       },
       fontFamily: {
-        sans: ['system-ui', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
+        sans: ['Onest', 'system-ui', '-apple-system', 'BlinkMacSystemFont', '"Segoe UI"', 'sans-serif'],
       },
     },
   },

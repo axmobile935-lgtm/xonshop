@@ -21,12 +21,14 @@ if (existsSync(devVarsPath)) {
 }
 
 const env: WorkerEnv = {
-  STORE_NAME: process.env.STORE_NAME || 'My Store',
+  STORE_NAME: process.env.STORE_NAME || 'XonShop',
   STORE_ACCENT: process.env.STORE_ACCENT || '#0d9488',
   TELEGRAM_BOT_TOKEN: process.env.TELEGRAM_BOT_TOKEN,
   TELEGRAM_WEBHOOK_SECRET: process.env.TELEGRAM_WEBHOOK_SECRET,
   TELEGRAM_ADMIN_IDS: process.env.TELEGRAM_ADMIN_IDS || '999000111',
+  TELEGRAM_ADMIN_USERNAMES: process.env.TELEGRAM_ADMIN_USERNAMES || 'javlonbekh,akhmadjonov_01_15',
   TELEGRAM_BOT_USERNAME: process.env.TELEGRAM_BOT_USERNAME || 'your_store_bot',
+  ORDER_PASSPORT_SECRET: process.env.ORDER_PASSPORT_SECRET,
   SESSION_SECRET: process.env.SESSION_SECRET || 'local-dev-session-secret',
   DEV_MOCK_AUTH: process.env.DEV_MOCK_AUTH || 'true',
   ALLOWED_ORIGIN: process.env.ALLOWED_ORIGIN || 'http://localhost:5173',

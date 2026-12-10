@@ -21,11 +21,11 @@ export function ProductCard({ product, large = false }: ProductCardProps) {
   const condition = product.condition;
 
   const conditionBadge = (() => {
-    if (!inStock) return { label: t.filters.sold, cls: 'bg-card text-[var(--danger)]' };
-    if (product.isNewArrival) return { label: t.filters.newArrival, cls: 'bg-emerald-600 text-white' };
-    if (condition === 'openbox') return { label: 'Openbox', cls: 'bg-card text-[var(--warning)]' };
-    if (condition === 'used') return { label: t.filters.condUsed, cls: 'bg-card text-muted' };
-    return { label: t.filters.condNew, cls: 'bg-card text-[var(--success)]' };
+    if (!inStock) return { label: t.filters.sold, cls: 'bg-black/70 text-white' };
+    if (product.isNewArrival) return { label: t.filters.newArrival, cls: 'bg-[var(--accent)] text-white' };
+    if (condition === 'openbox') return { label: 'Openbox', cls: 'bg-amber-400 text-amber-950' };
+    if (condition === 'used') return { label: t.filters.condUsed, cls: 'bg-white/85 text-slate-700' };
+    return { label: t.filters.condNew, cls: 'bg-white/85 text-emerald-700' };
   })();
 
   const stockInfo = (() => {
@@ -54,31 +54,36 @@ export function ProductCard({ product, large = false }: ProductCardProps) {
     }
   }
 
+  const discount = product.oldPriceFromMinor && product.oldPriceFromMinor > product.priceFromMinor
+    ? Math.round((1 - product.priceFromMinor / product.oldPriceFromMinor) * 100)
+    : 0;
+  const colorDots = [...new Map(product.variants.filter((v) => v.colorHex).map((v) => [v.colorHex, v])).values()];
+
   if (large) {
     return (
-      <article
-        className="group relative flex flex-col rounded-2xl overflow-hidden bg-card hover:bg-card-elevated transition-all duration-200 active:scale-[0.98] shadow-sm"
-      >
-        {/* Product Media Box */}
-        <div className="relative aspect-square w-full bg-input overflow-hidden flex items-center justify-center">
+      <article className="group relative flex flex-col">
+        <div className="relative aspect-[4/5] w-full overflow-hidden rounded-2xl bg-input">
           {image ? (
             <img
               src={image}
               alt={title}
-              className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+              className={`h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04] ${isSold ? 'grayscale opacity-60' : ''}`}
               loading="lazy"
               decoding="async"
             />
           ) : (
-            <div className="text-4xl opacity-20">📱</div>
+            <div className="grid h-full place-items-center text-4xl opacity-20">📱</div>
           )}
 
-          {/* Top Left: Condition Badge */}
-          <span className={`absolute top-2 left-2 text-[10px] font-semibold px-2 py-0.5 rounded-full backdrop-blur-md ${conditionBadge.cls}`}>
-            {conditionBadge.label}
-          </span>
+          <div className="absolute left-2 top-2 flex flex-col items-start gap-1">
+            {discount > 0 && !isSold && (
+              <span className="rounded-md bg-[var(--danger)] px-1.5 py-0.5 text-[10.5px] font-bold text-white">−{discount}%</span>
+            )}
+            <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold backdrop-blur-md ${conditionBadge.cls}`}>
+              {conditionBadge.label}
+            </span>
+          </div>
 
-          {/* Top Right: Heart Button */}
           <button
             type="button"
             onClick={(e) => {
@@ -86,69 +91,53 @@ export function ProductCard({ product, large = false }: ProductCardProps) {
               toggleFavorite(product.id);
             }}
             aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
-            className="absolute z-10 top-2 right-2 w-8 h-8 rounded-full bg-slate-900/65 flex items-center justify-center active:scale-75 transition-all text-white/90 hover:text-white"
+            className="absolute right-1.5 top-1.5 z-10 grid size-8 place-items-center rounded-full bg-white/85 text-slate-700 backdrop-blur transition-transform active:scale-75"
           >
-            <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-red-500 text-red-500' : 'text-white'}`} />
+            <Heart className={`size-4 ${isFav ? 'fill-[var(--danger)] text-[var(--danger)]' : ''}`} />
           </button>
 
+          {colorDots.length > 1 && (
+            <div className="absolute bottom-2 left-2 flex items-center gap-1 rounded-full bg-white/85 px-1.5 py-1 backdrop-blur">
+              {colorDots.slice(0, 4).map((v) => (
+                <span key={v.id} style={{ background: v.colorHex }} className="size-2.5 rounded-full ring-1 ring-black/10" />
+              ))}
+              {colorDots.length > 4 && <span className="text-[9.5px] font-bold text-slate-600">+{colorDots.length - 4}</span>}
+            </div>
+          )}
         </div>
 
-        <div className="p-3 flex flex-col justify-between flex-1 gap-1">
-          <p className="text-[11px] text-muted">{product.itemNumber}</p>
-          <h2 className="min-h-10 text-sm font-medium text-text line-clamp-2 leading-snug break-words">
+        <div className="flex flex-1 flex-col gap-1 px-0.5 pt-2">
+          <div className="flex items-baseline gap-1.5">
+            <span className={`text-[16px] font-extrabold tracking-tight ${isSold ? 'text-muted' : 'text-text'}`}>
+              {isSold ? t.product.outOfStock : formatUsd(product.priceFromMinor)}
+            </span>
+            {product.oldPriceFromMinor && !isSold && discount > 0 && (
+              <span className="text-[11.5px] text-muted line-through">{formatUsd(product.oldPriceFromMinor)}</span>
+            )}
+          </div>
+          <h2 className="min-h-[36px] text-[13px] leading-[18px] text-text-secondary line-clamp-2 break-words">
             <Link to={`/product/${product.id}`} className="after:absolute after:inset-0 after:rounded-2xl focus-visible:after:outline focus-visible:after:outline-2 focus-visible:after:outline-accent">
               {title}
             </Link>
           </h2>
-
-          <div className="pt-0.5">
-            <div className="flex items-center justify-between gap-1.5">
-              <div>
-                <span className={`text-sm font-bold ${isSold ? 'text-[var(--danger)]' : 'text-text'}`}>
-                  {isSold ? t.product.outOfStock : formatUsd(product.priceFromMinor)}
-                </span>
-                {product.oldPriceFromMinor && !isSold && (
-                  <span className="text-[11px] text-muted line-through ml-1.5">
-                    {formatUsd(product.oldPriceFromMinor)}
-                  </span>
-                )}
-              </div>
-              {inStock && (
-                <button
-                  type="button"
-                  onClick={() => void quickAdd()}
-                  disabled={!canAdd || adding}
-                  aria-label={t.product.addToCart}
-                    className="relative z-10 disabled:opacity-50 w-8 h-8 rounded-xl primary-button flex items-center justify-center hover:opacity-95 active:scale-90 transition-all shadow-sm shadow-[var(--accent-glow)] flex-shrink-0"
-                >
-                  <ShoppingCart className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-
-            {cartError && <p role="alert" className="text-xs text-[var(--danger)]">{cartError}</p>}
-
-            {stockInfo && (
-              <p className={`text-[10.5px] font-medium mt-0.5 ${stockInfo.cls}`}>
-                ● {stockInfo.label}
-              </p>
-            )}
-
-            {product.variants.length > 1 && (
-              <div className="flex items-center gap-1 mt-1.5">
-                {product.variants.slice(0, 4).map((v) => (
-                  <span
-                    key={v.id}
-                    style={{ background: v.colorHex || '#6b7280' }}
-                    className="w-2.5 h-2.5 rounded-full"
-                  />
-                ))}
-                {product.variants.length > 4 && (
-                  <span className="text-[9.5px] text-muted font-medium">+{product.variants.length - 4}</span>
-                )}
-              </div>
-            )}
-          </div>
+          {stockInfo ? (
+            <p className={`text-[11px] font-semibold ${stockInfo.cls}`}>● {stockInfo.label}</p>
+          ) : (
+            <p className="text-[11px] text-muted">{product.itemNumber}</p>
+          )}
+          {cartError && <p role="alert" className="text-xs text-[var(--danger)]">{cartError}</p>}
+          {inStock && (
+            <button
+              type="button"
+              onClick={() => void quickAdd()}
+              disabled={!canAdd || adding}
+              aria-label={t.product.addToCart}
+              className={`relative z-10 mt-auto flex h-9 items-center justify-center gap-1.5 rounded-xl text-[12.5px] font-bold transition-all active:scale-95 disabled:opacity-60 ${quantity > 0 ? 'bg-accent-soft text-accent-bright' : 'primary-button'}`}
+            >
+              <ShoppingCart className="size-4" />
+              {quantity > 0 ? `${t.nav.cart} · ${quantity}` : t.product.addToCart}
+            </button>
+          )}
         </div>
       </article>
     );

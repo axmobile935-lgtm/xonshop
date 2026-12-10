@@ -1,15 +1,17 @@
 import React from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useParams, useNavigate } from 'react-router-dom';
 import { formatUsd, formatUzs } from '@tbot/shared';
 import { useStore } from '../context/StoreContext';
 import { api } from '../lib/api';
+import { PaymentStep } from '../components/PaymentStep';
 import { ArrowLeft } from 'lucide-react';
 
 export function OrderDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const { lang, t } = useStore();
+  const qc = useQueryClient();
 
   const { data, isLoading } = useQuery({
     queryKey: ['order', id],
@@ -62,6 +64,21 @@ export function OrderDetailPage() {
           <span>🕐 {new Date(order.createdAt).toLocaleString('uz-UZ')}</span>
         </div>
       </div>
+
+      {order.fulfillmentStatus === 'awaiting_payment' && order.rejectionReason && (
+        <p role="alert" className="rounded-2xl bg-red-500/10 p-3.5 text-[13px] font-semibold text-[var(--danger)]">
+          {lang === 'ru' ? 'Чек отклонён, отправьте снова' : 'Chek rad etildi, qayta yuboring'}: {order.rejectionReason}
+        </p>
+      )}
+      {order.fulfillmentStatus === 'receipt_submitted' && (
+        <div role="status" className="surface rounded-2xl p-4 text-center">
+          <p className="text-[16px] font-bold">✅ {t.payment.submittedTitle}</p>
+          <p className="mt-1 text-[13px] text-muted">{t.payment.submittedDesc}</p>
+        </div>
+      )}
+      {order.fulfillmentStatus === 'awaiting_payment' && order.paymentMethod === 'card' && (
+        <PaymentStep order={order} lang={lang} onSubmitted={() => qc.invalidateQueries({ queryKey: ['order', id] })} />
+      )}
 
       {/* Items */}
       <div className="bg-card border border-border/60 rounded-2xl divide-y divide-border/50">

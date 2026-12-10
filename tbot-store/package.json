@@ -18,10 +18,14 @@
     "test:e2e": "playwright test",
     "build": "npm run build --workspace=packages/shared && npm run build --workspace=apps/worker && npm run build --workspace=apps/web",
     "deploy:dry-run": "npm run build && wrangler deploy --dry-run --config apps/worker/wrangler.toml",
-    "start": "node apps/worker/dist/server.js"
+    "start": "node apps/worker/dist/server.js",
+    "bot:setup": "node scripts/setup-bot.mjs",
+    "tg:build": "npm run build --workspace=packages/shared && npm run build --workspace=apps/web && node scripts/build-serverless.mjs",
+    "tg:deploy": "npm run tg:build && npx tgcloud push"
   },
   "devDependencies": {
     "@playwright/test": "^1.49.0",
+    "@tgcloud/cli": "^0.2.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vitest": "^2.1.8"

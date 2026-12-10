@@ -1,25 +1,29 @@
-import React, { useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useMutation } from '@tanstack/react-query';
 import { formatUsd, formatUzs } from '@tbot/shared';
 import { useStore } from '../context/StoreContext';
 import { api } from '../lib/api';
+import { PaymentStep, activePaymentCards } from '../components/PaymentStep';
 import { useCartProducts } from '../lib/useCartProducts';
-import type { Order } from '@tbot/shared';
+import type { CartItem, Order } from '@tbot/shared';
 
 type Step = 'form' | 'payment';
 
 const UZ_REGIONS = ['Toshkent', 'Samarqand', 'Buxoro', 'Namangan', 'Andijon', 'Farg\'ona', 'Qashqadaryo', 'Sirdaryo', 'Jizzax', 'Navoiy', 'Surxondaryo', 'Xorazm', 'Qoraqalpog\'iston'];
 
 export function CheckoutPage() {
-  const { lang, t, cart, clearCart, settings, isAuthenticated, loginWithTelegramOrMock } = useStore();
+  const { lang, t, cart, clearCart, settings, user, isAuthenticated, loginWithTelegramOrMock } = useStore();
   const navigate = useNavigate();
+  const directItem = (useLocation().state as { directItem?: CartItem } | null)?.directItem;
+  const checkoutItems = directItem ? [directItem] : cart;
 
   const [step, setStep] = useState<Step>('form');
   const [order, setOrder] = useState<Order | null>(null);
 
   // Form state
   const [recipientName, setRecipientName] = useState('');
+  const [passport, setPassport] = useState('');
   const [phone, setPhone] = useState('+998');
   const [deliveryType, setDeliveryType] = useState<'yandex' | 'pickup' | 'emu' | 'bts'>('pickup');
   const [deliveryAddress, setDeliveryAddress] = useState('');
@@ -31,8 +35,17 @@ export function CheckoutPage() {
   const [loggingIn, setLoggingIn] = useState(false);
   const [langChoice, setLangChoice] = useState<'uz' | 'ru'>(lang);
 
-  const { enrichedCart, loadingCart } = useCartProducts(cart);
-  const unavailableItems = cart.filter((item) => !enrichedCart.some(({ variantId }) => variantId === item.variantId));
+  // Start from the phone number and name Telegram already gave us.
+  useEffect(() => {
+    if (!user) return;
+    const known = user.phone;
+    if (known && /^\+998\d{9}$/.test(known)) setPhone((value) => (value === '+998' ? known : value));
+    setRecipientName((value) => value || [user.firstName, user.lastName].filter(Boolean).join(' '));
+  }, [user]);
+
+  const { enrichedCart, loadingCart } = useCartProducts(checkoutItems);
+  const isGlobal = enrichedCart.some(({ product }) => product.market === 'global');
+  const unavailableItems = checkoutItems.filter((item) => !enrichedCart.some(({ variantId }) => variantId === item.variantId));
 
   const subtotalMinor = enrichedCart.reduce((s, i) => s + (i.variant!.priceMinor * i.quantity), 0);
   const deliveryCfg = settings?.deliveryOptions[deliveryType];
@@ -42,8 +55,9 @@ export function CheckoutPage() {
   const rateUzs = settings?.usdToUzsRate ?? 12600;
   const totalUzs = Math.round((totalMinor * rateUzs) / 100);
 
-  const cashOk = deliveryCfg?.cashAllowed ?? false;
-  const cardOk = (deliveryCfg?.cardAllowed ?? false) && (settings?.paymentCardsEnabled ?? false);
+  // Foreign goods are ordered ahead, so they are card-only.
+  const cashOk = !isGlobal && (deliveryCfg?.cashAllowed ?? false);
+  const cardOk = (deliveryCfg?.cardAllowed ?? false) && activePaymentCards(settings).length > 0;
 
   const paymentMethod = preferredPayment === 'card' && cardOk || !cashOk ? 'card' : 'cash';
   const canPay = (cashOk || cardOk) && !loadingCart && unavailableItems.length === 0;
@@ -51,11 +65,11 @@ export function CheckoutPage() {
   const orderMut = useMutation({
     mutationFn: (payload: Record<string, unknown>) => api.createOrder(payload),
     onSuccess: (res) => {
-      if (res.order.paymentMethod === 'card') {
+      if (res.order.paymentMethod === 'card' && !res.order.deliveryFeePending) {
         setOrder(res.order);
         setStep('payment');
       } else {
-        clearCart();
+        if (!directItem) clearCart();
         navigate(`/orders/${res.order.id}?confirmed=1`);
       }
     },
@@ -77,16 +91,17 @@ export function CheckoutPage() {
       }
     }
     const payload = {
-      items: cart.map((c) => ({ productId: c.productId, variantId: c.variantId, quantity: c.quantity })),
+      items: checkoutItems.map((c) => ({ productId: c.productId, variantId: c.variantId, quantity: c.quantity })),
       recipientName: recipientName.trim(),
       phone: phone.trim(),
+      passport: isGlobal ? passport : undefined,
       deliveryType,
       deliveryAddress: deliveryType === 'yandex' ? deliveryAddress : undefined,
       deliveryRegion: ['emu', 'bts'].includes(deliveryType) ? deliveryRegion : undefined,
       deliveryBranch: ['emu', 'bts'].includes(deliveryType) ? deliveryBranch : undefined,
       paymentMethod,
       lang: langChoice,
-      clearCart: true,
+      clearCart: !directItem,
     };
     const serialized = JSON.stringify(payload);
     if (orderAttempt.current?.payload !== serialized) {
@@ -96,10 +111,15 @@ export function CheckoutPage() {
   };
 
   if (step === 'payment' && order) {
-    return <PaymentStep order={order} settings={settings} lang={langChoice} onDone={() => { clearCart(); navigate(`/orders/${order.id}`); }} />;
+    return (
+      <div className="mx-auto flex max-w-sm flex-col gap-4 pb-10">
+        <h1 className="text-[22px] font-bold text-text">{t.checkout.paymentMethod}</h1>
+        <PaymentStep order={order} lang={langChoice} onSubmitted={() => { if (!directItem) clearCart(); navigate(`/orders/${order.id}`, { replace: true }); }} />
+      </div>
+    );
   }
 
-  if (cart.length === 0) {
+  if (checkoutItems.length === 0) {
     return (
       <div className="text-center py-20">
         <p className="text-5xl mb-4">🛒</p>
@@ -161,6 +181,12 @@ export function CheckoutPage() {
         <input type="tel" required value={phone} onChange={(e) => setPhone(e.target.value)}
           placeholder="+998XXXXXXXXX" pattern="\+998\d{9}"
           className="bg-input border border-border rounded-2xl px-4 py-3 text-[14px] text-text placeholder:text-muted focus:outline-none focus:border-accent/60 min-h-[48px]" />
+        {isGlobal && <label className="grid gap-1 text-sm">
+          {lang === 'uz' ? 'Pasport seriyasi va raqami' : 'Серия и номер паспорта'}
+          <input type="text" required autoComplete="off" pattern="[A-Z]{2}[0-9]{7}" maxLength={9} placeholder="AB1234567"
+            value={passport} onChange={(event) => setPassport(event.target.value.toUpperCase())}
+            className="min-h-12 rounded-2xl border border-border bg-input px-4 py-3" />
+        </label>}
       </fieldset>
 
       {/* Delivery */}
@@ -213,7 +239,7 @@ export function CheckoutPage() {
       <fieldset className="flex flex-col gap-2">
         <legend className="text-[12px] font-bold text-muted uppercase tracking-widest mb-1">{t.checkout.paymentMethod}</legend>
         {settings && !cashOk && !cardOk && <p className="text-sm text-muted">
-          {lang === 'ru' ? 'Для этого способа доставки оплата недоступна.' : 'Bu yetkazish usuli uchun to‘lov mavjud emas.'}
+          {lang === 'ru' ? 'Оплата картой пока не настроена. Свяжитесь с магазином.' : 'Karta orqali to‘lov hali sozlanmagan. Do‘kon bilan bog‘laning.'}
         </p>}
         {cardOk && (
           <button type="button" onClick={() => setPaymentMethod('card')}
@@ -256,98 +282,5 @@ export function CheckoutPage() {
         </button>
       </div>
     </form>
-  );
-}
-
-function PaymentStep({ order, settings, lang, onDone }: {
-  order: Order;
-  settings: ReturnType<typeof useStore>['settings'];
-  lang: 'uz' | 'ru';
-  onDone: () => void;
-}) {
-  const [uploading, setUploading] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
-  const cards = settings?.paymentCards.filter((c) => c.enabled) || [];
-  const t = useStore().t;
-
-  const copyCard = (num: string) => {
-    navigator.clipboard.writeText(num.replace(/\s/g, '')).catch(() => null);
-  };
-
-  const handleUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploading(true);
-    try {
-      await api.uploadReceipt(order.id, file);
-      setSubmitted(true);
-    } catch {
-      alert(lang === 'ru' ? 'Ошибка загрузки чека' : 'Chekni yuklashda xatolik');
-    } finally {
-      setUploading(false);
-    }
-  };
-
-  if (submitted) {
-    return (
-      <div className="flex flex-col items-center justify-center py-20 gap-4 text-center">
-        <span className="text-5xl">✅</span>
-        <h2 className="text-[22px] font-bold text-text">{t.payment.submittedTitle}</h2>
-        <p className="text-[14px] text-muted max-w-xs">{t.payment.submittedDesc}</p>
-        <button type="button" onClick={onDone} className="mt-2 px-6 py-3 rounded-xl bg-accent text-white font-semibold min-h-[48px]">
-          {lang === 'ru' ? 'Мои заказы' : 'Buyurtmalarim'}
-        </button>
-      </div>
-    );
-  }
-
-  const totalUzs = Math.round((order.totalMinor * order.exchangeRateUzs) / 100);
-
-  return (
-    <div className="flex flex-col gap-5 pb-10 max-w-sm mx-auto">
-      {/* Store header on payment page */}
-      <div className="flex items-center justify-between pt-2">
-        <span className="text-[20px] font-bold text-text">{settings?.logoText || 'Store'}<span className="text-accent-bright">.</span></span>
-        <div className="flex gap-1 bg-input border border-border rounded-full p-0.5">
-          <span className="px-3 py-1 rounded-full text-[12px] font-semibold bg-accent text-white">UZ</span>
-          <span className="px-3 py-1 rounded-full text-[12px] font-semibold text-muted">RU</span>
-        </div>
-      </div>
-
-      {/* Order card */}
-      <div className="bg-card border border-border/60 rounded-2xl p-4">
-        <div className="text-[11px] text-muted uppercase tracking-widest mb-1">{t.payment.amountDue}</div>
-        <div className="text-[32px] font-bold text-accent-bright mb-1">{formatUzs(totalUzs)}</div>
-        <div className="text-[13px] text-muted">
-          {t.payment.orderCode} #{order.publicOrderCode} · {lang === 'ru' ? 'Эквивалент' : 'Ekvivalent'}: {formatUsd(order.totalMinor)} · {t.payment.rateLabel} {order.exchangeRateUzs.toLocaleString()}
-        </div>
-      </div>
-
-      {/* Payment cards */}
-      {cards.map((card) => (
-        <div key={card.id} className="bg-input border border-border rounded-2xl p-4">
-          <div className="text-[11px] text-muted mb-2">
-            {lang === 'ru' ? 'Перевести из другого приложения' : 'Boshqa ilovadan o\'tkazish uchun'} · <span className="font-semibold">so'm · {card.network}</span>
-          </div>
-          <button type="button" onClick={() => copyCard(card.cardNumberMaskedOrConfigured)}
-            className="text-[22px] font-bold text-text tracking-widest hover:text-accent-bright transition-colors text-left w-full">
-            {card.cardNumberMaskedOrConfigured}
-          </button>
-          <p className="text-[13px] text-muted mt-1">{card.holderName}</p>
-          <p className="text-[11px] text-muted mt-2">{t.payment.transferHint}</p>
-        </div>
-      ))}
-
-      {/* Upload receipt */}
-      <div className="bg-card border border-dashed border-border rounded-2xl p-5 flex flex-col items-center gap-3 text-center">
-        <span className="text-3xl">🧾</span>
-        <p className="text-[14px] font-semibold text-text">{t.payment.uploadTitle}</p>
-        <p className="text-[12px] text-muted">{t.payment.uploadSub}</p>
-        <label className={`cursor-pointer px-6 py-3 rounded-xl ${uploading ? 'bg-muted/30 text-muted' : 'bg-accent text-white hover:opacity-90'} font-semibold text-[14px] min-h-[48px] flex items-center`}>
-          <input type="file" accept="image/jpeg,image/png,application/pdf" onChange={handleUpload} className="hidden" disabled={uploading} />
-          {uploading ? t.payment.uploading : t.payment.uploadBtn}
-        </label>
-      </div>
-    </div>
   );
 }

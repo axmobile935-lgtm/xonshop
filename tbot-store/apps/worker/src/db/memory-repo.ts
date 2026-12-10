@@ -20,6 +20,9 @@ import type {
 } from '@tbot/shared';
 import {
   DEFAULT_PUBLIC_SETTINGS,
+  DEMO_PHONE,
+  GLOBAL_BRANDS,
+  GLOBAL_DEMO_CATALOG,
   SEED_BRANDS,
   SEED_CATALOG,
   SEED_CATEGORIES,
@@ -46,6 +49,7 @@ export class MemoryStoreRepository implements StoreRepository {
 
   protected orders = new Map<string, Order>();
   protected orderIdempotency = new Map<string, string>(); // key -> orderId
+  protected orderPassports = new Map<string, string>();
   protected orderEvents = new Map<string, OrderEvent[]>();
   protected receipts = new Map<string, { data: Uint8Array; mime: string }>();
 
@@ -55,14 +59,25 @@ export class MemoryStoreRepository implements StoreRepository {
   protected outbox: NotificationOutboxItem[] = [];
   protected contestEntries = new Map<string, ContestEntry>();
 
-  constructor(seedDemo = true) {
+  constructor(seedDemo = true, seedGlobalDemo = false) {
     if (seedDemo) {
-      for (const entry of SEED_CATALOG) {
+      const catalog = seedGlobalDemo ? [...SEED_CATALOG, ...GLOBAL_DEMO_CATALOG] : SEED_CATALOG;
+      for (const entry of catalog) {
         this.products.set(entry.product.id, structuredClone(entry.product));
         for (const v of entry.variants) {
           this.variants.set(v.id, structuredClone(v));
         }
       }
+    }
+  }
+
+  /** Demo goods shown until the store has its own (admins can edit or hide them). */
+  protected ensureSamples(): void {
+    const missing = this.products.has(DEMO_PHONE.product.id) ? [] : [DEMO_PHONE];
+    const hasGlobal = [...this.products.values()].some((product) => product.market === 'global');
+    for (const { product, variants } of hasGlobal ? missing : [...missing, ...GLOBAL_DEMO_CATALOG]) {
+      this.products.set(product.id, structuredClone(product));
+      for (const variant of variants) this.variants.set(variant.id, structuredClone(variant));
     }
   }
 
@@ -83,6 +98,7 @@ export class MemoryStoreRepository implements StoreRepository {
       addresses: structuredClone(Array.from(this.addresses.entries())),
       orders: structuredClone(Array.from(this.orders.entries())),
       orderIdempotency: structuredClone(Array.from(this.orderIdempotency.entries())),
+      orderPassports: Array.from(this.orderPassports.entries()),
       orderEvents: structuredClone(Array.from(this.orderEvents.entries())),
       inventoryMovements: structuredClone(this.inventoryMovements),
       auditLogs: structuredClone(this.auditLogs),
@@ -98,7 +114,10 @@ export class MemoryStoreRepository implements StoreRepository {
     const array = (key: string) => Array.isArray(s[key]) ? s[key] : [];
     if (array('departments').length) this.departments = structuredClone(array('departments') as Department[]);
     if (array('categories').length) this.categories = structuredClone(array('categories') as Category[]);
-    if (array('brands').length) this.brands = structuredClone(array('brands') as Brand[]);
+    if (array('brands').length) {
+      const saved = array('brands') as Brand[];
+      this.brands = structuredClone([...saved, ...GLOBAL_BRANDS.filter((brand) => !saved.some(({ id }) => id === brand.id))]);
+    }
     if (array('models').length) this.models = structuredClone(array('models') as PhoneModel[]);
     if (s.settings && typeof s.settings === 'object') this.settings = structuredClone(s.settings as PublicStoreSettings);
     this.products = new Map(structuredClone(array('products')) as Array<[string, Product]>);
@@ -111,6 +130,7 @@ export class MemoryStoreRepository implements StoreRepository {
     this.addresses = new Map(structuredClone(array('addresses')) as Array<[string, AddressItem[]]>);
     this.orders = new Map(structuredClone(array('orders')) as Array<[string, Order]>);
     this.orderIdempotency = new Map(structuredClone(array('orderIdempotency')) as Array<[string, string]>);
+    this.orderPassports = new Map(array('orderPassports') as Array<[string, string]>);
     this.orderEvents = new Map(structuredClone(array('orderEvents')) as Array<[string, OrderEvent[]]>);
     this.inventoryMovements = structuredClone(array('inventoryMovements') as InventoryMovement[]);
     this.auditLogs = structuredClone(array('auditLogs') as AuditLog[]);
@@ -173,8 +193,14 @@ export class MemoryStoreRepository implements StoreRepository {
   }
 
   async upsertProduct(product: Product, variant: ProductVariant): Promise<ProductWithVariants> {
+    const existing = this.variants.get(variant.id);
+    if (existing && (existing.productId !== product.id || variant.onHand < existing.reserved)) {
+      throw new Error('VARIANT_INVENTORY_CONFLICT');
+    }
     this.products.set(product.id, structuredClone(product));
-    this.variants.set(variant.id, structuredClone(variant));
+    this.variants.set(variant.id, structuredClone({
+      ...variant, reserved: existing?.reserved ?? 0, soldCount: existing?.soldCount ?? 0,
+    }));
     this.recomputeProductSummary(product.id);
     const updated = await this.getProductById(product.id);
     if (!updated) throw new Error('PRODUCT_SAVE_FAILED');
@@ -230,7 +256,7 @@ export class MemoryStoreRepository implements StoreRepository {
       existing.firstName = input.firstName;
       existing.lastName = input.lastName;
       existing.username = input.username;
-      existing.photoUrl = input.photoUrl;
+      existing.photoUrl = input.photoUrl ?? existing.photoUrl;
       existing.role = role ?? undefined;
       existing.updatedAt = now;
       return structuredClone(existing);
@@ -271,8 +297,16 @@ export class MemoryStoreRepository implements StoreRepository {
     const roles = new Map(this.admins);
     for (const id of bootstrapAdminIds) roles.set(id, 'owner');
     return Array.from(roles, ([telegramId, role]) => ({
-      telegramId, role, name: this.users.get(telegramId)?.firstName,
+      telegramId, role, name: this.users.get(telegramId)?.firstName, username: this.users.get(telegramId)?.username,
     }));
+  }
+
+  async findUserByUsername(username: string): Promise<UserProfile | null> {
+    const wanted = username.replace(/^@/, '').toLowerCase();
+    for (const user of this.users.values()) {
+      if (user.username?.toLowerCase() === wanted) return structuredClone(user);
+    }
+    return null;
   }
 
   async setAdmin(telegramId: string, role: 'admin' | null) {
@@ -366,6 +400,8 @@ export class MemoryStoreRepository implements StoreRepository {
   async createOrderAtomic(input: {
     order: Order;
     clearCart: boolean;
+    encryptedPassport?: string;
+    notifications?: Array<Parameters<StoreRepository['enqueueNotification']>[0]>;
   }): Promise<{ order: Order; deduplicated: boolean }> {
     const { order, clearCart } = input;
     const idemKey = `${order.userId}:${order.idempotencyKey}`;
@@ -408,6 +444,7 @@ export class MemoryStoreRepository implements StoreRepository {
     }
 
     this.orders.set(order.id, structuredClone(order));
+    if (input.encryptedPassport) this.orderPassports.set(order.id, input.encryptedPassport);
     this.orderIdempotency.set(idemKey, order.id);
     this.orderEvents.set(order.id, [
       {
@@ -425,7 +462,13 @@ export class MemoryStoreRepository implements StoreRepository {
       this.carts.set(order.userId, []);
     }
 
+    for (const notification of input.notifications ?? []) this.addNotification(notification);
+
     return { order: structuredClone(order), deduplicated: false };
+  }
+
+  async getEncryptedPassport(orderId: string) {
+    return this.orderPassports.get(orderId);
   }
 
   async getOrderById(orderId: string): Promise<Order | null> {
@@ -698,6 +741,10 @@ export class MemoryStoreRepository implements StoreRepository {
   async enqueueNotification(
     item: Omit<NotificationOutboxItem, 'id' | 'attempts' | 'state' | 'createdAt'>
   ): Promise<void> {
+    this.addNotification(item);
+  }
+
+  private addNotification(item: Parameters<StoreRepository['enqueueNotification']>[0]) {
     this.outbox.push({
       ...item,
       id: `out-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,

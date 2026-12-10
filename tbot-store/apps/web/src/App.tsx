@@ -2,9 +2,10 @@ import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { StoreProvider } from './context/StoreContext';
+import { AccessGate } from './components/AccessGate';
 import { Layout } from './components/Layout';
 import { AIAssistant } from './components/AIAssistant';
-import { HomePage } from './pages/HomePage';
+import { GlobalPage } from './pages/GlobalPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { ProductPage } from './pages/ProductPage';
 import { CartPage } from './pages/CartPage';
@@ -26,10 +27,12 @@ export function App() {
   return (
     <QueryClientProvider client={qc}>
       <StoreProvider>
+        <AccessGate>
         <BrowserRouter>
           <Layout>
             <Routes>
-              <Route path="/" element={<HomePage />} />
+              <Route path="/" element={<Navigate to="/catalog" replace />} />
+              <Route path="/global" element={<GlobalPage />} />
               <Route path="/catalog" element={<CatalogPage />} />
               <Route path="/product/:id" element={<ProductPage />} />
               <Route path="/cart" element={<CartPage />} />
@@ -42,6 +45,7 @@ export function App() {
           </Layout>
           <AIAssistant />
         </BrowserRouter>
+        </AccessGate>
       </StoreProvider>
     </QueryClientProvider>
   );

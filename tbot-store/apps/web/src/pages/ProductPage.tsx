@@ -1,9 +1,9 @@
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Heart, Share2, Phone, MessageCircle, ShoppingBag, ShoppingCart, Plus, Minus, ArrowLeft } from 'lucide-react';
+import { Heart, Phone, MessageCircle, ShoppingBag, ShoppingCart, Plus, Minus, ArrowLeft, Check, Plane, ShieldCheck } from 'lucide-react';
 import { formatUsd, formatUzs } from '@tbot/shared';
-import type { ProductWithVariants } from '@tbot/shared';
+import type { ProductVariant } from '@tbot/shared';
 import { Gallery } from '../components/Gallery';
 import { ProductCard } from '../components/ProductCard';
 import { useStore } from '../context/StoreContext';
@@ -27,14 +27,35 @@ function ProductDetail({ id }: { id?: string }) {
 
   const product = data?.item;
   const [selectedVariantId, setSelectedVariantId] = useState<string>();
+  const [pickColor, setPickColor] = useState<string>();
+  const [pickMemory, setPickMemory] = useState<number>();
+  const [pickVersion, setPickVersion] = useState<string>();
   const [quantity, setQuantity] = useState(1);
   const [addedFlash, setAddedFlash] = useState(false);
   const [cartBusy, setCartBusy] = useState(false);
   const [cartError, setCartError] = useState('');
 
-  const variant = product?.variants.find((item) => item.id === selectedVariantId)
-    ?? product?.variants.find((item) => item.enabled && item.onHand > item.reserved)
-    ?? product?.variants[0];
+  const isGlobal = product?.market === 'global';
+  const options = product?.variants ?? [];
+  const available = (v: ProductVariant) => v.enabled && v.onHand > v.reserved;
+  // Variants are picked step by step: colour → memory → version (region / SIM).
+  const hasDimensions = options.some((v) => v.colorName || v.memoryGb || v.size);
+  const colorOptions = [...new Map(options.filter((v) => v.colorName).map((v) => [v.colorName!.uz, v])).values()];
+  const preferred = options.find(available) ?? options[0];
+  const color = pickColor ?? preferred?.colorName?.uz;
+  const byColor = options.filter((v) => !colorOptions.length || v.colorName?.uz === color);
+  const memoryOptions = [...new Set(byColor.flatMap((v) => (v.memoryGb ? [v.memoryGb] : [])))].sort((a, b) => a - b);
+  const memory = pickMemory !== undefined && memoryOptions.includes(pickMemory)
+    ? pickMemory
+    : (byColor.find(available) ?? byColor[0])?.memoryGb;
+  const byMemory = byColor.filter((v) => !memoryOptions.length || v.memoryGb === memory);
+  const versionOptions = [...new Set(byMemory.flatMap((v) => (v.size ? [v.size] : [])))];
+  const version = pickVersion && versionOptions.includes(pickVersion)
+    ? pickVersion
+    : (byMemory.find(available) ?? byMemory[0])?.size;
+  const variant = hasDimensions
+    ? byMemory.find((v) => !versionOptions.length || v.size === version)
+    : options.find((item) => item.id === selectedVariantId) ?? preferred;
   const inStock = Boolean(variant?.enabled && variant.onHand > variant.reserved);
   const maxQty = variant ? Math.max(0, variant.onHand - variant.reserved) : 0;
 
@@ -45,6 +66,10 @@ function ProductDetail({ id }: { id?: string }) {
 
   const handleAddToCart = async (buyNow: boolean) => {
     if (!product || !variant || !inStock || cartBusy) return;
+    if (isGlobal && buyNow) {
+      navigate('/checkout', { state: { directItem: { productId: product.id, variantId: variant.id, quantity } } });
+      return;
+    }
     setCartBusy(true);
     setCartError('');
     try {
@@ -87,6 +112,9 @@ function ProductDetail({ id }: { id?: string }) {
     );
   }
 
+  const displayPrice = (price: number) => isGlobal && settings?.usdToUzsRate
+    ? formatUzs(Math.round(price * settings.usdToUzsRate / 100))
+    : formatUsd(price);
   const hasDiscount = variant?.oldPriceMinor && variant.oldPriceMinor > variant.priceMinor;
   const totalUzs = variant && settings?.usdToUzsRate
     ? formatUzs(Math.round((variant.priceMinor * quantity * settings.usdToUzsRate) / 100))
@@ -99,12 +127,12 @@ function ProductDetail({ id }: { id?: string }) {
   })();
 
   return (
-    <div className="flex flex-col gap-4 pb-28">
+    <div className="store-enter flex flex-col gap-4 pb-28">
       {/* Sleek Minimalist Top Navigation */}
       <div className="flex items-center justify-between gap-2 pt-1">
         <button
           type="button"
-          onClick={() => navigate(-1)}
+          onClick={() => isGlobal && window.history.state?.idx === 0 ? navigate('/global') : navigate(-1)}
           className="w-9 h-9 rounded-full bg-card hover:bg-card-elevated flex items-center justify-center text-text transition-colors active:scale-95 flex-shrink-0"
         >
           <ArrowLeft className="w-4 h-4" />
@@ -143,7 +171,7 @@ function ProductDetail({ id }: { id?: string }) {
             </span>
           </div>
 
-          <h1 className="text-[19px] font-bold text-text leading-snug break-words">
+          <h1 className="text-[20px] font-bold text-text leading-snug break-words">
             {title}
           </h1>
 
@@ -156,11 +184,11 @@ function ProductDetail({ id }: { id?: string }) {
         </div>
 
         {/* Price & Quantity Stepper Row */}
-        <div className="flex items-center justify-between gap-3 p-3.5 bg-card border border-border rounded-2xl">
+        <div className="surface flex items-center justify-between gap-3 rounded-2xl p-4">
           <div className="min-w-0">
             <div className="flex items-baseline gap-2 flex-wrap">
-              <span className={`text-[24px] font-bold tracking-tight ${!inStock ? 'text-red-400' : 'text-accent-bright'}`}>
-                {!inStock ? t.product.outOfStock : variant ? formatUsd(variant.priceMinor) : '—'}
+              <span className={`text-[26px] font-extrabold tracking-tight ${!inStock ? 'text-[var(--danger)]' : 'text-text'}`}>
+                {!variant ? displayPrice(product.priceFromMinor) : !inStock ? t.product.outOfStock : displayPrice(variant.priceMinor)}
               </span>
               {hasDiscount && (
                 <span className="text-[13px] text-muted line-through">
@@ -202,42 +230,109 @@ function ProductDetail({ id }: { id?: string }) {
           )}
         </div>
 
-        {/* Variants Selection (Colors / Storage) */}
-        {product.variants.length > 1 && (
-          <div className="flex flex-col gap-2 p-3.5 bg-card border border-border rounded-2xl">
-            <span className="text-[11px] font-bold text-muted uppercase tracking-wider">
-              Variantlar
-            </span>
+        {/* Version picker: colour → memory → version */}
+        {hasDimensions && options.length > 0 && (
+          <div className="surface grid gap-4 rounded-2xl p-4">
+            {colorOptions.length > 0 && (
+              <fieldset>
+                <legend className="mb-2 text-[13px] font-bold">
+                  {lang === 'uz' ? 'Rang' : 'Цвет'}: <span className="font-semibold text-muted">{colorOptions.find((v) => v.colorName!.uz === color)?.colorName?.[lang]}</span>
+                </legend>
+                <div className="flex flex-wrap gap-2">
+                  {colorOptions.map((option) => {
+                    const key = option.colorName!.uz;
+                    const anyAvailable = options.some((v) => v.colorName?.uz === key && available(v));
+                    return (
+                      <button key={key} type="button" aria-pressed={color === key} disabled={!anyAvailable}
+                        className="option-chip !pl-2"
+                        onClick={() => { setPickColor(key); setQuantity(1); }}>
+                        <span className="grid size-6 place-items-center rounded-full ring-1 ring-black/10" style={{ background: option.colorHex || 'var(--input)' }}>
+                          {color === key && <Check className="size-3.5 text-white mix-blend-difference" />}
+                        </span>
+                        {option.colorName![lang]}
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            )}
+            {memoryOptions.length > 0 && (
+              <fieldset>
+                <legend className="mb-2 text-[13px] font-bold">{lang === 'uz' ? 'Xotira' : 'Память'}</legend>
+                <div className="grid grid-cols-3 gap-2">
+                  {memoryOptions.map((gb) => {
+                    const matching = byColor.filter((v) => v.memoryGb === gb);
+                    const cheapest = Math.min(...matching.map((v) => v.priceMinor));
+                    return (
+                      <button key={gb} type="button" aria-pressed={memory === gb} disabled={!matching.some(available)}
+                        className="option-chip flex-col !items-start !gap-0 !py-2"
+                        onClick={() => { setPickMemory(gb); setQuantity(1); }}>
+                        <span>{gb >= 1024 ? `${gb / 1024} TB` : `${gb} GB`}</span>
+                        <span className="text-[11px] font-medium text-muted">{displayPrice(cheapest)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            )}
+            {versionOptions.length > 0 && (
+              <fieldset>
+                <legend className="mb-2 text-[13px] font-bold">{lang === 'uz' ? 'Versiya' : 'Версия'}</legend>
+                <div className="flex flex-wrap gap-2">
+                  {versionOptions.map((name) => {
+                    const option = byMemory.find((v) => v.size === name)!;
+                    return (
+                      <button key={name} type="button" aria-pressed={version === name} disabled={!available(option)}
+                        className="option-chip"
+                        onClick={() => { setPickVersion(name); setQuantity(1); }}>
+                        {name}
+                        <span className="text-[11px] font-medium text-muted">{displayPrice(option.priceMinor)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </fieldset>
+            )}
+            {variant && (
+              <p className="flex items-center gap-1.5 rounded-xl bg-accent-soft px-3 py-2 text-[12px] font-semibold text-accent-bright">
+                <Check className="size-4 shrink-0" />
+                {variant.label[lang]}{variant.size && !variant.label[lang].includes(variant.size) ? ` · ${variant.size}` : ''}
+              </p>
+            )}
+          </div>
+        )}
+        {!hasDimensions && product.variants.length > 1 && (
+          <div className="surface flex flex-col gap-2 rounded-2xl p-4">
+            <span className="text-[13px] font-bold">{lang === 'uz' ? 'Variantlar' : 'Варианты'}</span>
             <div className="flex flex-wrap gap-2">
-              {product.variants.map((v) => {
-                const avail = v.onHand - v.reserved;
-                const isSelected = v.id === variant?.id;
-                return (
-                  <button
-                    key={v.id}
-                    type="button"
-                    onClick={() => { setSelectedVariantId(v.id); setQuantity(1); }}
-                    className={`flex items-center gap-2 px-3 py-2 rounded-xl text-[12.5px] font-medium transition-all ${
-                      isSelected
-                        ? 'bg-accent text-white shadow-sm'
-                        : 'bg-input text-text-secondary hover:text-text hover:bg-card-elevated'
-                    } ${avail <= 0 ? 'opacity-40 line-through' : ''}`}
-                  >
-                    {v.colorHex && (
-                      <span className="w-3 h-3 rounded-full flex-shrink-0" style={{ background: v.colorHex }} />
-                    )}
-                    <span>{lang === 'ru' ? v.label.ru : v.label.uz}</span>
-                  </button>
-                );
-              })}
+              {product.variants.map((v) => (
+                <button key={v.id} type="button" aria-pressed={v.id === variant?.id} disabled={!available(v)}
+                  onClick={() => { setSelectedVariantId(v.id); setQuantity(1); }}
+                  className="option-chip">
+                  {v.label[lang]}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {isGlobal && (
+          <div className="grid grid-cols-2 gap-2">
+            <div className="surface flex items-center gap-2 rounded-2xl px-3 py-2.5">
+              <Plane className="size-5 shrink-0 text-accent-bright" />
+              <p className="text-[11.5px] font-semibold leading-tight">{lang === 'uz' ? 'Xorijdan buyurtma asosida' : 'Под заказ из-за рубежа'}</p>
+            </div>
+            <div className="surface flex items-center gap-2 rounded-2xl px-3 py-2.5">
+              <ShieldCheck className="size-5 shrink-0 text-accent-bright" />
+              <p className="text-[11.5px] font-semibold leading-tight">{lang === 'uz' ? 'Original, muhrlangan' : 'Оригинал, запечатан'}</p>
             </div>
           </div>
         )}
 
         {/* Specs Card */}
         {product.specs.length > 0 && (
-          <div className="flex flex-col gap-2 p-3.5 bg-card border border-border rounded-2xl">
-            <span className="text-[11px] font-bold text-muted uppercase tracking-wider">
+          <div className="surface flex flex-col gap-2 rounded-2xl p-4">
+            <span className="text-[13px] font-bold">
               {t.product.specs}
             </span>
             <div className="flex flex-col divide-y divide-border/20 pt-1">
@@ -257,7 +352,7 @@ function ProductDetail({ id }: { id?: string }) {
 
         {/* Description */}
         {(lang === 'ru' ? product.description.ru : product.description.uz) && (
-          <div className="p-3.5 bg-card border border-border rounded-2xl">
+          <div className="surface rounded-2xl p-4">
             <p className="text-[13px] text-text-secondary leading-relaxed break-words">
               {lang === 'ru' ? product.description.ru : product.description.uz}
             </p>
@@ -283,15 +378,15 @@ function ProductDetail({ id }: { id?: string }) {
             aria-label={t.product.askTelegram}><MessageCircle className="size-4" /></button>}
           {inStock ? (
             <>
-              <button type="button" onClick={() => void handleAddToCart(false)} disabled={cartBusy || inCartQty >= maxQty}
+              {!isGlobal && <button type="button" onClick={() => void handleAddToCart(false)} disabled={cartBusy || inCartQty >= maxQty}
                 className="grid size-11 shrink-0 place-items-center rounded-xl border border-border bg-input text-accent-bright disabled:opacity-50"
-                aria-label={t.product.addToCart} title={t.product.addToCart}><ShoppingCart className="size-5" /></button>
+                aria-label={t.product.addToCart} title={t.product.addToCart}><ShoppingCart className="size-5" /></button>}
               <button type="button" onClick={() => void handleAddToCart(true)} disabled={cartBusy}
                 className="primary-button flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl px-2 text-sm font-bold disabled:opacity-50">
-                <ShoppingBag className="size-4" />{t.product.buyNow}
+                <ShoppingBag className="size-4" />{isGlobal && lang === 'uz' ? 'Buyurtma berish' : t.product.buyNow}
               </button>
             </>
-          ) : <p className="flex-1 py-3 text-center font-semibold text-[var(--danger)]">{t.product.outOfStock}</p>}
+          ) : <p className="flex-1 py-3 text-center font-semibold text-[var(--danger)]">{!variant ? (lang === 'uz' ? 'Bu kombinatsiya mavjud emas' : 'Такой комбинации нет') : t.product.outOfStock}</p>}
         </div>
       </div>
     </div>

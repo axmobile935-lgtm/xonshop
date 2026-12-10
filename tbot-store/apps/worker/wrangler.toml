@@ -18,19 +18,23 @@ tag = "v1"
 new_sqlite_classes = ["StoreObject"]
 
 [vars]
-STORE_NAME = "Nuqta tech"
-STORE_LOGO_TEXT = "Nuqta tech"
+STORE_NAME = "XonShop"
+STORE_LOGO_TEXT = "XonShop"
 STORE_ACCENT = "#b74615"
 STORE_ACCENT_BRIGHT = "#ffae75"
 DEFAULT_USD_TO_UZS_RATE = "12600"
 DEV_MOCK_AUTH = "false"
+WEBAPP_URL = "https://tbot-store-worker.javlonbekh2007.workers.dev"
 TELEGRAM_BOT_USERNAME = "axmobile_bot"
+# These Telegram users become admins automatically when they open the bot or Mini App.
+TELEGRAM_ADMIN_USERNAMES = "javlonbekh,akhmadjonov_01_15"
 
 # Periodic job every 5 minutes: release expired stock reservations & retry notification outbox
 [triggers]
 crons = ["*/5 * * * *"]
 
-# Optional R2 bucket for private payment receipts & product media (enable after owner approves R2)
+# Set the bucket name and uncomment this binding to store receipts and product images in R2.
+# Keep the bucket private. The Worker serves product images at /api/product-images/:id.
 # [[r2_buckets]]
 # binding = "MEDIA_BUCKET"
 # bucket_name = "tbot-store-media"

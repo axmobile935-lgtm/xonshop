@@ -10,3 +10,16 @@ playwright-report/
 *.log
 .DS_Store
 apps/worker/.local-db.json
+
+# Telegram Serverless
+.tgcloud/
+tgcloud-secrets.local.json
+tgcloud/lib/config.js
+tgcloud/lib/store.js
+
+# Local notes and screenshots
+/prompt123
+/*.png
+.claude/
+
+/data/

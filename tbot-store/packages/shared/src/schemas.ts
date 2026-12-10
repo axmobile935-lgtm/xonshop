@@ -26,7 +26,6 @@ export const updateProfileSchema = z.object({
   selectedModelId: z.string().max(64).nullable().optional(),
   guideVersion: z.number().int().min(0).max(100).optional(),
   consentNotifications: z.boolean().optional(),
-  phone: uzbekPhoneSchema.optional(),
 });
 
 export const cartMutationSchema = z.object({
@@ -65,6 +64,8 @@ export const checkoutQuoteSchema = z.object({
 });
 
 export const createOrderSchema = z.object({
+  passport: z.string().max(20).transform((value) => value.replace(/\s/g, '').toUpperCase())
+    .pipe(z.string().regex(/^[A-Z]{2}\d{7}$/, 'Pasport seriyasi AB1234567 shaklida bo‘lishi kerak')).optional(),
   items: z.array(checkoutItemSchema).min(1).max(30),
   recipientName: z.string().trim().min(2).max(80),
   phone: uzbekPhoneSchema,
@@ -104,7 +105,32 @@ export const adminOrderActionSchema = z.object({
   adminNote: z.string().trim().max(500).optional(),
 });
 
+export const adminCardsSchema = z.object({
+  cards: z.array(z.object({
+    number: z.string().regex(/^\d{16}$/).refine((value) => !/^0+$/.test(value)),
+    network: z.enum(['HUMO', 'UZCARD', 'VISA', 'MASTERCARD']),
+    holderName: z.string().trim().min(2).max(60),
+    provider: z.string().trim().min(1).max(40),
+  })).min(1).max(10),
+});
+
+export const adminVariantSchema = z.object({
+  id: z.string().max(80).optional(),
+  sku: z.string().trim().min(2).max(60),
+  labelUz: z.string().trim().min(1).max(100),
+  labelRu: z.string().trim().min(1).max(100),
+  colorNameUz: z.string().trim().max(40).optional(),
+  colorNameRu: z.string().trim().max(40).optional(),
+  colorHex: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  memoryGb: z.number().int().min(1).max(8192).optional(),
+  size: z.string().trim().max(40).optional(),
+  priceMinor: z.number().int().min(1).max(100_000_00),
+  oldPriceMinor: z.number().int().min(1).max(100_000_00).optional(),
+  onHand: z.number().int().min(0).max(10000),
+});
+
 export const adminProductUpsertSchema = z.object({
+  market: z.enum(['local', 'global']).optional(),
   id: z.string().max(80).optional(),
   sku: z.string().trim().min(2).max(60),
   itemNumber: z.string().trim().min(1).max(20),
@@ -123,23 +149,15 @@ export const adminProductUpsertSchema = z.object({
   published: z.boolean().default(true),
   compatibilityMode: z.enum(['none', 'universal', 'exact']).default('none'),
   compatibleModelIds: z.array(z.string()).default([]),
-  gallery: z.array(z.string().url()).min(1).max(12),
+  gallery: z.array(z.string().min(1)).min(1).max(12),
   specs: z.array(z.object({
     labelUz: z.string().min(1).max(60),
     labelRu: z.string().min(1).max(60),
     value: z.string().min(1).max(120),
   })).default([]),
-  variant: z.object({
-    id: z.string().max(80).optional(),
-    sku: z.string().trim().min(2).max(60),
-    labelUz: z.string().trim().min(1).max(100),
-    labelRu: z.string().trim().min(1).max(100),
-    colorNameUz: z.string().max(40).optional(),
-    colorNameRu: z.string().max(40).optional(),
-    memoryGb: z.number().int().min(1).max(8192).optional(),
-    size: z.string().max(40).optional(),
-    priceMinor: z.number().int().min(1).max(100_000_00),
-    oldPriceMinor: z.number().int().min(1).max(100_000_00).optional(),
-    onHand: z.number().int().min(0).max(10000),
-  }),
+  variant: adminVariantSchema.optional(),
+  variants: z.array(adminVariantSchema).min(1).max(40).optional(),
+  removedVariantIds: z.array(z.string().max(80)).max(40).default([]),
+}).refine((value) => Boolean(value.variant || value.variants?.length), {
+  message: 'Kamida bitta variant kiriting',
 });

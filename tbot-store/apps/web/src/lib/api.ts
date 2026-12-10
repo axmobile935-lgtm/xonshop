@@ -1,4 +1,6 @@
 import type {
+  AccessStatus,
+  RequiredChannel,
   AddressItem,
   AdminRole,
   Brand,
@@ -7,6 +9,7 @@ import type {
   Department,
   Order,
   OrderEvent,
+  PaymentMethodCard,
   PhoneModel,
   ProductWithVariants,
   PublicStoreSettings,
@@ -25,6 +28,71 @@ export function getSessionToken(): string | null {
   return inMemoryToken;
 }
 
+// --- Telegram Serverless transport -------------------------------------------
+// On *.tgcloud.ai the backend runs as the `api` endpoint, reached through
+// Telegram.WebApp.Serverless.call (which also proves who the user is).
+
+type ServerlessResult = { status: number; contentType: string; headers: Record<string, string>; body?: string; bodyBase64?: string };
+type ServerlessCall = (name: string, input: object, cb: (err: { message?: string; type?: string } | null, result?: ServerlessResult) => void) => void;
+
+function serverlessCall(): ServerlessCall | null {
+  const tg = (window as unknown as { Telegram?: { WebApp?: { Serverless?: { call?: ServerlessCall } } } }).Telegram?.WebApp;
+  return tg?.Serverless?.call?.bind(tg.Serverless) ?? null;
+}
+
+export function isServerlessHost() {
+  return typeof window !== 'undefined' && window.location.hostname.endsWith('.tgcloud.ai') && Boolean(serverlessCall());
+}
+
+function bytesToBase64(bytes: Uint8Array) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function serverlessResponse(path: string, init: RequestInit, headers: Headers): Promise<Response> {
+  const call = serverlessCall();
+  if (!call) throw new Error('Telegram Serverless is unavailable');
+  const input: Record<string, unknown> = { method: init.method ?? 'GET', path };
+  const outHeaders: Record<string, string> = {};
+  headers.forEach((value, key) => { if (key !== 'authorization') outHeaders[key] = value; });
+  const body = init.body;
+  if (body instanceof FormData) {
+    // Uploads travel as raw bytes; the backend accepts a binary body as the file.
+    const file = [...body.values()].find((value): value is File => value instanceof File);
+    if (file) {
+      input.bodyBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+      outHeaders['content-type'] = file.type || 'application/octet-stream';
+    }
+  } else if (typeof body === 'string') {
+    input.body = body;
+  } else if (body instanceof Blob) {
+    input.bodyBase64 = bytesToBase64(new Uint8Array(await body.arrayBuffer()));
+  }
+  input.headers = outHeaders;
+  const result = await new Promise<ServerlessResult>((resolve, reject) => {
+    call('api', input, (err, value) => (err || !value ? reject(new Error(err?.message || 'Server error')) : resolve(value)));
+  });
+  const payload = result.bodyBase64 !== undefined
+    ? Uint8Array.from(atob(result.bodyBase64), (c) => c.charCodeAt(0))
+    : result.body ?? '';
+  return new Response(payload, { status: result.status, headers: { 'content-type': result.contentType, ...result.headers } });
+}
+
+/** Product images uploaded on Serverless are fetched through the `api` endpoint. */
+const imageCache = new Map<string, Promise<string>>();
+export function resolveStoredImage(src: string): Promise<string> | null {
+  const match = /^https:\/\/store\.internal(\/api\/product-images\/[a-f0-9-]{36})$/.exec(src);
+  if (!match || !isServerlessHost()) return null;
+  let pending = imageCache.get(src);
+  if (!pending) {
+    pending = apiResponse(match[1]!).then(async (res) => URL.createObjectURL(await res.blob()));
+    pending.catch(() => imageCache.delete(src));
+    imageCache.set(src, pending);
+  }
+  return pending;
+}
+
 async function apiResponse(path: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (inMemoryToken) {
@@ -33,7 +101,9 @@ async function apiResponse(path: string, init: RequestInit = {}): Promise<Respon
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
+  const res = isServerlessHost()
+    ? await serverlessResponse(path, init, headers)
+    : await fetch(`${API_BASE_URL}${path}`, { ...init, headers });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ message: `HTTP ${res.status}` }));
     throw new Error(err.message || `HTTP ${res.status}`);
@@ -45,11 +115,13 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   return (await apiResponse(path, init)).json() as Promise<T>;
 }
 
-export type AdminMember = { telegramId: string; role: AdminRole; name?: string };
+export type NewCard = { number: string; network: PaymentMethodCard['network']; holderName: string; provider: string };
+export type AdminMember = { telegramId: string; role: AdminRole; name?: string; username?: string };
 
 export const api = {
   getPublicSettings: () => apiFetch<PublicStoreSettings>('/api/settings/public'),
   getCategories: () => apiFetch<{ departments: Department[]; categories: Category[] }>('/api/categories'),
+  getGlobalBrands: () => apiFetch<{ items: Array<Brand & { modelCount: number }> }>('/api/global/brands'),
   getBrands: () => apiFetch<{ items: Brand[] }>('/api/brands'),
   getModels: () => apiFetch<{ items: PhoneModel[] }>('/api/models'),
   getCatalog: (params: Record<string, string | number | boolean | undefined>) => {
@@ -81,6 +153,9 @@ export const api = {
       addresses: AddressItem[];
       contest: { entered: boolean; entriesCount: number };
     }>('/api/me'),
+  getAccess: () => apiFetch<AccessStatus>('/api/me/access'),
+  sharePhone: (contact: string) =>
+    apiFetch<{ ok: boolean }>('/api/me/phone', { method: 'POST', body: JSON.stringify({ contact }) }),
   updateMe: (patch: Partial<UserProfile>) =>
     apiFetch<{ user: UserProfile }>('/api/me', {
       method: 'PATCH',
@@ -146,6 +221,15 @@ export const api = {
     }),
 
   // Admin
+  adminAddCards: (cards: NewCard[]) =>
+    apiFetch<{ cards: PaymentMethodCard[] }>('/api/admin/cards', { method: 'POST', body: JSON.stringify({ cards }) }),
+  adminRemoveCard: (id: string) =>
+    apiFetch<{ cards: PaymentMethodCard[] }>(`/api/admin/cards/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  adminChannels: () => apiFetch<{ channels: Array<RequiredChannel & { botIsAdmin: boolean }> }>('/api/admin/channels'),
+  adminAddChannel: (channel: string) =>
+    apiFetch<{ channels: RequiredChannel[] }>('/api/admin/channels', { method: 'POST', body: JSON.stringify({ channel }) }),
+  adminRemoveChannel: (id: string) =>
+    apiFetch<{ channels: RequiredChannel[] }>(`/api/admin/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   adminTeam: () => apiFetch<{ team: AdminMember[] }>('/api/admin/team'),
   adminSetMember: (id: string, add: boolean) =>
     apiFetch<{ team: AdminMember[] }>(`/api/admin/team/${encodeURIComponent(id)}`, { method: add ? 'PUT' : 'DELETE' }),
@@ -155,6 +239,7 @@ export const api = {
     return apiFetch<{ url: string }>('/api/admin/product-images', { method: 'POST', body });
   },
   adminExportOrders: async () => (await apiResponse('/api/admin/export/orders.csv')).blob(),
+  adminPassport: (id: string) => apiFetch<{ passport: string }>(`/api/admin/orders/${encodeURIComponent(id)}/passport`),
   adminReceipt: async (id: string) =>
     (await apiResponse(`/api/admin/orders/${encodeURIComponent(id)}/receipt`)).blob(),
   adminDashboard: () =>
@@ -169,7 +254,7 @@ export const api = {
         awaitingQuoteCount: number;
         lowStockCount: number;
       };
-      orders: Order[];
+      orders: Array<Order & { buyer?: { firstName: string; username?: string } }>;
       wishes: Array<WishItem & { telegramId: string; name?: string; username?: string }>;
       products: ProductWithVariants[];
       auditLogs: Array<{ id: string; actorId: string; action: string; summary: string; createdAt: string }>;

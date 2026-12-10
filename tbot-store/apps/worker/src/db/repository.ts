@@ -3,7 +3,7 @@ import { createFirestoreRepository } from './firestore-repo.js';
 import type { StoreRepository } from './types.js';
 import type { WorkerEnv } from '../app.js';
 
-function firestoreConfigFromEnv(env: WorkerEnv) {
+export function firestoreConfigFromEnv(env: WorkerEnv) {
   if (!env.FIREBASE_PROJECT_ID || !env.FIREBASE_CLIENT_EMAIL || !env.FIREBASE_PRIVATE_KEY) return null;
   return {
     projectId: env.FIREBASE_PROJECT_ID,
@@ -15,6 +15,6 @@ function firestoreConfigFromEnv(env: WorkerEnv) {
 
 export async function createStoreRepository(env: WorkerEnv): Promise<StoreRepository> {
   const config = firestoreConfigFromEnv(env);
-  if (!config) return new MemoryStoreRepository(true);
+  if (!config) return new MemoryStoreRepository(true, env.DEV_MOCK_AUTH === 'true');
   return createFirestoreRepository(config);
 }

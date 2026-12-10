@@ -70,20 +70,18 @@ async function hmacSha256(keyBytes: Uint8Array, data: string): Promise<Uint8Arra
   return new Uint8Array(sig);
 }
 
-/**
- * Verifies Telegram WebApp initData per https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
- */
-export async function verifyTelegramInitData(
-  rawInitData: string,
+/** Verifies any Mini App payload signed like initData (initData itself, shared contacts). */
+async function verifySignedParams(
+  raw: string,
   botToken: string,
-  maxAgeSeconds = 86400,
-  nowEpochSeconds = Math.floor(Date.now() / 1000)
-): Promise<VerifiedTelegramUser> {
+  maxAgeSeconds: number,
+  nowEpochSeconds: number,
+): Promise<{ params: URLSearchParams; authDate: number }> {
   if (!botToken || botToken.includes('REPLACE_WITH')) {
     throw new Error('TELEGRAM_BOT_TOKEN_NOT_CONFIGURED');
   }
 
-  const params = new URLSearchParams(rawInitData);
+  const params = new URLSearchParams(raw);
   const seenKeys = new Set<string>();
   const entries: Array<[string, string]> = [];
   let hashHex = '';
@@ -127,6 +125,27 @@ export async function verifyTelegramInitData(
   if (nowEpochSeconds - authDate > maxAgeSeconds || authDate - nowEpochSeconds > 300) {
     throw new Error('EXPIRED_INIT_DATA');
   }
+  return { params, authDate };
+}
+
+/** Phone number from a contact shared through WebApp.requestContact, if it is the user's own. */
+export async function verifySharedContact(rawContact: string, botToken: string, telegramId: string): Promise<string | null> {
+  const { params } = await verifySignedParams(rawContact, botToken, 3600, Math.floor(Date.now() / 1000));
+  const contact = JSON.parse(params.get('contact') ?? 'null') as { user_id?: number; phone_number?: string } | null;
+  if (!contact?.phone_number || String(contact.user_id) !== telegramId) return null;
+  return contact.phone_number;
+}
+
+/**
+ * Verifies Telegram WebApp initData per https://core.telegram.org/bots/webapps#validating-data-received-via-the-mini-app
+ */
+export async function verifyTelegramInitData(
+  rawInitData: string,
+  botToken: string,
+  maxAgeSeconds = 86400,
+  nowEpochSeconds = Math.floor(Date.now() / 1000)
+): Promise<VerifiedTelegramUser> {
+  const { params, authDate } = await verifySignedParams(rawInitData, botToken, maxAgeSeconds, nowEpochSeconds);
 
   const userJson = params.get('user');
   if (!userJson) {

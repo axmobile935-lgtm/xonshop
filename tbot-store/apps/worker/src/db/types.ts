@@ -24,6 +24,8 @@ export interface NotificationOutboxItem {
   recipientTelegramId: string;
   eventType: string;
   messageText: string;
+  /** Set for admin order alerts: the message gets order action buttons. */
+  orderId?: string;
   attempts: number;
   nextAttemptAt: string;
   state: 'pending' | 'sent' | 'failed';
@@ -56,7 +58,8 @@ export interface StoreRepository {
   }): Promise<UserProfile>;
   getUser(telegramId: string): Promise<UserProfile | null>;
   updateUser(telegramId: string, patch: Partial<UserProfile>): Promise<UserProfile | null>;
-  listAdmins(bootstrapAdminIds: string[]): Promise<Array<{ telegramId: string; role: AdminRole; name?: string }>>;
+  listAdmins(bootstrapAdminIds: string[]): Promise<Array<{ telegramId: string; role: AdminRole; name?: string; username?: string }>>;
+  findUserByUsername(username: string): Promise<UserProfile | null>;
   setAdmin(telegramId: string, role: 'admin' | null): Promise<void>;
   listCustomerWishes(): Promise<Array<WishItem & { telegramId: string; name?: string; username?: string }>>;
   getAdminRole(telegramId: string, bootstrapAdminIds: string[]): Promise<AdminRole | null>;
@@ -80,7 +83,10 @@ export interface StoreRepository {
   createOrderAtomic(input: {
     order: Order;
     clearCart: boolean;
+    encryptedPassport?: string;
+    notifications?: Array<Parameters<StoreRepository['enqueueNotification']>[0]>;
   }): Promise<{ order: Order; deduplicated: boolean }>;
+  getEncryptedPassport(orderId: string): Promise<string | undefined>;
   getOrderById(orderId: string): Promise<Order | null>;
   listOrdersByUser(userId: string): Promise<Order[]>;
   listAllOrders(): Promise<Order[]>;

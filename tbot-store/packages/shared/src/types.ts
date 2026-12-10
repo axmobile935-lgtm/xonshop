@@ -79,6 +79,7 @@ export interface ProductSpec {
 }
 
 export interface Product {
+  market?: 'local' | 'global';
   id: string;
   sku: string;
   slug: string;
@@ -180,6 +181,7 @@ export interface WishItem {
 }
 
 export interface OrderLineSnapshot {
+  market?: 'local' | 'global';
   productId: string;
   variantId: string;
   sku: string;
@@ -249,7 +251,22 @@ export interface PaymentMethodCard {
   deepLinkUrl?: string;
 }
 
+/** A Telegram channel users must join before the app opens (chosen by admins). */
+export interface RequiredChannel {
+  id: string; // numeric chat id
+  title: string;
+  url: string;
+}
+
+/** What still stands between a user and the app. */
+export interface AccessStatus {
+  ok: boolean;
+  phoneRequired: boolean;
+  channels: Array<RequiredChannel & { subscribed: boolean }>;
+}
+
 export interface PublicStoreSettings {
+  requiredChannels?: RequiredChannel[];
   storeName: string;
   logoText: string;
   accentColor: string;

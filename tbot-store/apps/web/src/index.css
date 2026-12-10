@@ -2,50 +2,62 @@
 @tailwind components;
 @tailwind utilities;
 
+
 :root,
 [data-theme='light'] {
-  --bg: #f8fafc;
-  --sidebar: #ffffff;
+  --bg: #f3f2f7;
+  --sidebar: rgba(255, 255, 255, 0.88);
   --card: #ffffff;
-  --card-elevated: #eff6ff;
-  --input: #f1f5f9;
-  --border: #cbd5e1;
-  --border-subtle: #e2e8f0;
-  --border-focus: #2563eb;
-  --text: #0f172a;
-  --text-secondary: #334155;
-  --muted: #475569;
-  --accent: #2563eb;
-  --accent-bright: #1d4ed8;
-  --accent-glow: #2563eb29;
-  --danger: #b91c1c;
-  --warning: #92400e;
-  --success: #047857;
+  --card-elevated: #f8f6fd;
+  --input: #eeecf4;
+  --border: #dedbe8;
+  --border-subtle: #ebe9f1;
+  --border-focus: #6a2bd9;
+  --text: #16131f;
+  --text-secondary: #3b3649;
+  --muted: #6c667c;
+  --accent: #6a2bd9;
+  --accent-bright: #5a1fc2;
+  --accent-soft: #efe8fd;
+  --accent-glow: #6a2bd938;
+  --gold: #b7791f;
+  --gold-soft: #fdf3e1;
+  --danger: #c0262d;
+  --warning: #a15c07;
+  --success: #0f7a4f;
+  --shadow-card: 0 1px 2px rgba(22, 19, 31, 0.04), 0 6px 20px -8px rgba(22, 19, 31, 0.10);
+  --hero: linear-gradient(135deg, #3d0fa3 0%, #6a2bd9 52%, #a35cf0 100%);
 }
 
 [data-theme='dark'] {
-  --bg: #0f172a;
-  --sidebar: #151f32;
-  --card: #1e293b;
-  --card-elevated: #263953;
-  --input: #253349;
-  --border: #475569;
-  --border-subtle: #334155;
-  --border-focus: #93c5fd;
-  --text: #f8fafc;
-  --text-secondary: #e2e8f0;
-  --muted: #b4c3d7;
-  --accent: #2563eb;
-  --accent-bright: #93c5fd;
-  --accent-glow: #3b82f633;
-  --danger: #fca5a5;
-  --warning: #fcd34d;
+  --bg: #0d0b12;
+  --sidebar: rgba(22, 19, 30, 0.88);
+  --card: #17141f;
+  --card-elevated: #201c2b;
+  --input: #221e2d;
+  --border: #353045;
+  --border-subtle: #282334;
+  --border-focus: #b69cff;
+  --text: #f5f3fb;
+  --text-secondary: #ddd8ea;
+  --muted: #a49eb5;
+  --accent: #7c4dff;
+  --accent-bright: #bba3ff;
+  --accent-soft: #2a2140;
+  --accent-glow: #7c4dff40;
+  --gold: #f1c06b;
+  --gold-soft: #2d2415;
+  --danger: #ff8f94;
+  --warning: #f7c56b;
   --success: #6ee7b7;
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -10px rgba(0, 0, 0, 0.55);
+  --hero: linear-gradient(135deg, #2a0b70 0%, #5a22c9 55%, #8f4ee6 100%);
 }
 
 .primary-button {
-  background: var(--accent);
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, #a35cf0));
   color: white;
+  box-shadow: 0 6px 18px -6px var(--accent-glow);
 }
 
 .primary-button:hover { filter: brightness(0.94); }
@@ -66,7 +78,7 @@ body {
   padding: 0;
   background-color: var(--bg);
   color: var(--text);
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: "Onest", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   font-size: 14px;
   line-height: 1.45;
   letter-spacing: -0.01em;
@@ -84,9 +96,9 @@ body {
 
 .glass-nav {
   background: var(--sidebar);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  border-top: 1px solid var(--border);
+  backdrop-filter: blur(20px) saturate(1.4);
+  -webkit-backdrop-filter: blur(20px) saturate(1.4);
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* Hide scrollbars cleanly for horizontal tabs/chips while keeping scrollability */
@@ -143,4 +155,107 @@ input[type='range'].dual-range::-moz-range-thumb {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+.store-control {
+  @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-border-subtle bg-card px-3 py-2 text-sm font-semibold;
+  box-shadow: var(--shadow-card);
+}
+
+.surface {
+  background: var(--card);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.hero-gradient {
+  background: var(--hero);
+  color: #fff;
+}
+
+.hero-gradient::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(120% 80% at 100% 0%, rgba(255, 255, 255, 0.22), transparent 55%),
+    radial-gradient(60% 60% at 0% 100%, rgba(255, 200, 120, 0.18), transparent 60%);
+  pointer-events: none;
+}
+
+.option-chip {
+  @apply inline-flex min-h-11 items-center gap-2 rounded-xl border px-3 py-2 text-[13px] font-semibold transition-colors;
+  border-color: var(--border);
+  background: var(--card);
+  color: var(--text);
+}
+
+.option-chip[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-bright);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+}
+
+.option-chip:disabled {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+.field {
+  /* 16px on phones stops iOS from zooming into focused inputs. */
+  @apply w-full min-h-11 rounded-xl border border-border bg-input px-3 py-2.5 text-base text-text outline-none transition-colors sm:text-sm;
+}
+
+.field:focus {
+  border-color: var(--accent);
+  background: var(--card);
+}
+
+.section-title {
+  @apply text-[17px] font-bold tracking-tight text-text;
+}
+
+.store-press, .store-control, .glass-nav a, .primary-button {
+  transition: transform 150ms ease, background-color 150ms ease, color 150ms ease;
+}
+
+.store-press:active, .store-control:active, .glass-nav a:active, .primary-button:active {
+  transform: scale(.975);
+}
+
+.store-control:disabled {
+  opacity: .45;
+}
+
+/* Tactile filter chips keep the catalog easy to scan on Telegram's narrow viewport. */
+.catalog-chip {
+  border: 1px solid var(--border-subtle);
+  background: var(--card);
+}
+
+.catalog-chip:hover {
+  border-color: color-mix(in srgb, var(--accent-bright) 55%, var(--border));
+  transform: translateY(-1px);
+}
+
+.catalog-chip-active {
+  border-color: transparent;
+  background: var(--text);
+  color: var(--card);
+}
+
+.store-enter {
+  animation: store-enter 230ms ease-out both;
+}
+
+@keyframes store-enter {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .store-enter { animation: none; }
+  .store-press, .store-control, .glass-nav a, .primary-button { transition: none; }
+  .store-press:active, .store-control:active, .glass-nav a:active, .primary-button:active { transform: none; }
 }

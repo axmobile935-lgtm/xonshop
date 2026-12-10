@@ -27,8 +27,8 @@ function svgPlaceholder(title: string, bg1: string, bg2: string, icon: string): 
 }
 
 export const DEFAULT_PUBLIC_SETTINGS: PublicStoreSettings = {
-  storeName: 'Nuqta tech',
-  logoText: 'Nuqta tech',
+  storeName: 'XonShop',
+  logoText: 'XonShop',
   accentColor: '#0f9f94',
   accentBright: '#5eead4',
   contactPhone: '+998900000000',
@@ -82,7 +82,14 @@ export const SEED_CATEGORIES: Category[] = [
   { id: 'cat-cam-acc', departmentId: 'dept-camera', slug: 'camera-accessories', name: { uz: 'Kamera aksessuarlari', ru: 'Аксессуары для камер' }, icon: 'camera', groupType: 'camera', sortOrder: 1, enabled: true },
 ];
 
+export const GLOBAL_BRANDS: Brand[] = [
+  { id: 'brand-apple', slug: 'apple', name: 'Apple', logoText: 'Apple', logoColor: '#e2e8f0', order: 11, enabled: true },
+  { id: 'brand-honor', slug: 'honor', name: 'Honor', logoText: 'HONOR', logoColor: '#a5b4fc', order: 12, enabled: true },
+  { id: 'brand-realme', slug: 'realme', name: 'Realme', logoText: 'realme', logoColor: '#facc15', order: 13, enabled: true },
+];
+
 export const SEED_BRANDS: Brand[] = [
+  ...GLOBAL_BRANDS,
   { id: 'brand-google', slug: 'google', name: 'Google', logoText: 'G', logoColor: '#4285F4', order: 1, enabled: true },
   { id: 'brand-anker', slug: 'anker', name: 'Anker', logoText: 'ANKER', logoColor: '#00A9E0', order: 2, enabled: true },
   { id: 'brand-lenovo', slug: 'lenovo', name: 'Lenovo', logoText: 'Lenovo', logoColor: '#E2231A', order: 3, enabled: true },
@@ -704,4 +711,114 @@ export const DEMO_PHONE = makeProduct(
     soldCount: 0,
     enabled: true,
   }],
+);
+
+// Sample foreign models with indicative prices (million UZS) and buyable versions.
+type DemoColor = [uz: string, ru: string, hex: string];
+const C = {
+  black: ['Qora', 'Чёрный', '#1d1d1f'], white: ['Oq', 'Белый', '#f2f2f0'], blue: ['Ko‘k', 'Синий', '#3b5b8c'],
+  pink: ['Pushti', 'Розовый', '#f2c6d2'], teal: ['Moviy-yashil', 'Бирюзовый', '#4f9a94'], green: ['Yashil', 'Зелёный', '#5d7c5a'],
+  natural: ['Natural titan', 'Натуральный титан', '#bfb6a8'], blackTi: ['Qora titan', 'Чёрный титан', '#3a3a3c'],
+  desert: ['Desert titan', 'Пустынный титан', '#c8a98a'], gray: ['Kulrang', 'Серый', '#8e8e93'],
+  silver: ['Kumush', 'Серебристый', '#d6d6d8'], navy: ['To‘q ko‘k', 'Тёмно-синий', '#24324f'],
+  icy: ['Muzli ko‘k', 'Ледяной синий', '#b9d3e8'], gold: ['Oltin', 'Золотой', '#d8b56b'], orange: ['To‘q sariq', 'Оранжевый', '#e8743b'],
+} satisfies Record<string, DemoColor>;
+/** [version label, price delta in million UZS] */
+const V = {
+  apple: [['US · eSIM', 0], ['JP · SIM + eSIM', 0.4], ['HK · 2 SIM', 0.9]],
+  samsung: [['Global · Dual SIM', 0], ['Korea · 1 SIM', -0.5]],
+  china: [['Global versiya', 0], ['China (CN) ROM', -0.7]],
+} as const;
+const GLOBAL_DEMO_MODELS: Record<string, Array<[string, DemoColor[], Array<[string, number]>, ReadonlyArray<readonly [string, number]>]>> = {
+  Apple: [
+    ['iPhone 15', [C.black, C.blue, C.pink], [['128GB', 8.5], ['256GB', 9.8]], V.apple],
+    ['iPhone 15 Pro', [C.natural, C.blackTi], [['128GB', 11.5], ['256GB', 12.9], ['512GB', 15.5]], V.apple],
+    ['iPhone 16', [C.black, C.white, C.teal], [['128GB', 9.8], ['256GB', 11.2]], V.apple],
+    ['iPhone 16 Pro', [C.desert, C.blackTi], [['256GB', 13.9], ['512GB', 16.5]], V.apple],
+    ['iPhone 16 Pro Max', [C.desert, C.natural], [['256GB', 15.5], ['512GB', 18.2], ['1TB', 21.0]], V.apple],
+  ],
+  Samsung: [
+    ['Galaxy S24', [C.black, C.gray], [['128GB', 7.8], ['256GB', 8.6]], V.samsung],
+    ['Galaxy S24 Ultra', [C.blackTi, C.gray], [['256GB', 12.5], ['512GB', 14.0]], V.samsung],
+    ['Galaxy S25', [C.navy, C.icy], [['128GB', 8.9], ['256GB', 9.7]], V.samsung],
+    ['Galaxy S25 Ultra', [C.blackTi, C.silver], [['256GB', 13.9], ['512GB', 15.5]], V.samsung],
+  ],
+  Xiaomi: [
+    ['Xiaomi 14T Pro', [C.black, C.blue], [['256GB', 6.9], ['512GB', 7.8]], V.china],
+    ['Xiaomi 15', [C.black, C.white, C.green], [['256GB', 7.9], ['512GB', 8.9]], V.china],
+    ['Xiaomi 15 Ultra', [C.black, C.white], [['512GB', 12.9], ['1TB', 14.5]], V.china],
+  ],
+  Honor: [
+    ['Honor Magic7 Pro', [C.black, C.gray], [['256GB', 8.4], ['512GB', 9.3]], V.china],
+    ['Honor 400', [C.black, C.gold], [['256GB', 4.1], ['512GB', 4.8]], V.china],
+  ],
+  Realme: [
+    ['Realme GT 7 Pro', [C.orange, C.gray], [['256GB', 7.0], ['512GB', 7.9]], V.china],
+    ['Realme 14 Pro', [C.white, C.gray], [['256GB', 3.9]], V.china],
+  ],
+};
+
+const slugify = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+export const GLOBAL_DEMO_CATALOG = Object.entries(GLOBAL_DEMO_MODELS).flatMap(([brand, models]) =>
+  models.map(([name, colors, storages, versions], index) => {
+    const id = `demo-global-${slugify(name)}`;
+    const variants: ProductVariant[] = colors.flatMap(([colorUz, colorRu, hex]) => storages.flatMap(([storage, price]) =>
+      versions.map(([version, delta]) => {
+        const memoryGb = storage.endsWith('TB') ? Number.parseInt(storage, 10) * 1024 : Number.parseInt(storage, 10);
+        const priceMinor = Math.round((price + delta) * 100_000_000 / 12600 / 100) * 100;
+        return {
+          id: `${id}-${slugify(colorUz)}-${memoryGb}-${slugify(version)}`,
+          productId: id,
+          sku: `${id}-${slugify(colorUz)}-${memoryGb}-${slugify(version)}`.toUpperCase().slice(0, 60),
+          label: { uz: `${colorUz} · ${storage} · ${version}`, ru: `${colorRu} · ${storage} · ${version}` },
+          colorName: { uz: colorUz, ru: colorRu },
+          colorHex: hex,
+          memoryGb,
+          size: version,
+          media: [],
+          priceMinor,
+          oldPriceMinor: Math.round(priceMinor * 1.12 / 100) * 100,
+          currency: 'USD',
+          onHand: 5,
+          reserved: 0,
+          soldCount: 0,
+          enabled: true,
+        } satisfies ProductVariant;
+      })));
+    const image = (hex: string) => `/api/demo-image/${encodeURIComponent(name)}.svg?c=${encodeURIComponent(hex)}&b=${encodeURIComponent(brand)}`;
+    const date = new Date(Date.UTC(2025, 0, index + 1)).toISOString();
+    const product: Product = {
+      id, sku: id, slug: id, itemNumber: 'DEMO',
+      market: 'global',
+      title: { uz: name, ru: name },
+      description: {
+        uz: `${name} — xorijdan buyurtma asosida keltiriladi. Rang, xotira va versiyani (US, JP, Global…) tanlang; yetkazish 10–18 kun.`,
+        ru: `${name} — доставка под заказ из-за рубежа. Выберите цвет, память и версию (US, JP, Global…); срок 10–18 дней.`,
+      },
+      brandId: `brand-${brand.toLowerCase()}`,
+      departmentId: 'dept-mobile',
+      categoryId: 'cat-mob-phones',
+      series: brand,
+      condition: 'new',
+      isNewArrival: false,
+      tags: [],
+      searchTokens: buildSearchTokens([brand, name]),
+      specs: [],
+      gallery: colors.map(([, , hex]) => image(hex)),
+      compatibilityMode: 'none',
+      compatibleModelIds: [],
+      featured: false,
+      featuredRank: index,
+      published: true,
+      archived: false,
+      priceFromMinor: Math.min(...variants.map((variant) => variant.priceMinor)),
+      oldPriceFromMinor: Math.min(...variants.map((variant) => variant.oldPriceMinor ?? variant.priceMinor)),
+      stockSummary: variants.reduce((total, variant) => total + variant.onHand, 0),
+      soldCountSummary: 0,
+      createdAt: date,
+      updatedAt: date,
+    };
+    return { product, variants };
+  }),
 );

@@ -1,7 +1,9 @@
+import { encryptPassport, decryptPassport } from './auth/passport.js';
 import { Hono } from 'hono';
 import type { Context, Next } from 'hono';
 import { cors } from 'hono/cors';
 import {
+  adminCardsSchema,
   adminOrderActionSchema,
   adminProductUpsertSchema,
   addressSchema,
@@ -18,32 +20,41 @@ import {
   updateProfileSchema,
   usdCentsToUzs,
   wishSchema,
+  type AccessStatus,
   type AdminRole,
   type Order,
   type OrderLineSnapshot,
+  type PaymentMethodCard,
   type Product,
   type ProductVariant,
 } from '@tbot/shared';
 import {
   mintSessionToken,
   verifySessionToken,
+  verifySharedContact,
   verifyTelegramInitData,
   type SessionPayload,
+  type VerifiedTelegramUser,
 } from './auth/telegram.js';
 import type { StoreRepository } from './db/types.js';
+import { ACTION_DONE_TEXT, ACTION_ERROR_TEXT, STATUS_LABELS, adminOrderKeyboard, formatAdminOrderMessage, parseCallbackData } from './bot/order-bot.js';
 
 export interface WorkerEnv {
   TELEGRAM_BOT_TOKEN?: string;
   TELEGRAM_WEBHOOK_SECRET?: string;
   TELEGRAM_ADMIN_IDS?: string;
+  /** Comma-separated @usernames that become admins automatically on first contact. */
+  TELEGRAM_ADMIN_USERNAMES?: string;
   TELEGRAM_BOT_USERNAME?: string;
   WEBAPP_URL?: string;
   SESSION_SECRET?: string;
+  ORDER_PASSPORT_SECRET?: string;
   DEV_MOCK_AUTH?: string;
   ALLOWED_ORIGIN?: string;
   STORE_NAME?: string;
   STORE_ACCENT?: string;
   STORE_ACCENT_BRIGHT?: string;
+  STORE_LOGO_TEXT?: string;
   DEFAULT_USD_TO_UZS_RATE?: string;
   FIREBASE_PROJECT_ID?: string;
   FIREBASE_CLIENT_EMAIL?: string;
@@ -88,11 +99,107 @@ function parseAdminIds(raw?: string): string[] {
     .filter((s) => /^\d+$/.test(s));
 }
 
+function parseAdminUsernames(raw?: string): string[] {
+  if (!raw) return [];
+  return raw.split(',').map((s) => s.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+}
+
 type AppContext = Context<{ Bindings: WorkerEnv; Variables: Variables }>;
+
+/** Reads an uploaded file from multipart form data, or from a raw binary request body. */
+async function readUpload(c: AppContext, field: string): Promise<Uint8Array | null> {
+  const type = c.req.header('Content-Type') ?? '';
+  if (type.startsWith('multipart/form-data')) {
+    const form = await c.req.formData().catch(() => null);
+    const file = form?.get(field);
+    if (!file || typeof file === 'string') return null;
+    return new Uint8Array(await file.arrayBuffer());
+  }
+  const buffer = await c.req.arrayBuffer().catch(() => null);
+  return buffer ? new Uint8Array(buffer) : null;
+}
 type AppNext = Next;
 
-export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => WorkerEnv) {
+/** "+998…" from whatever form Telegram sent the number in. */
+function normalizePhone(raw: string): string | null {
+  const digits = raw.replace(/\D/g, '');
+  return digits.length >= 7 && digits.length <= 15 ? `+${digits}` : null;
+}
+
+/** Accepts @name, t.me/name or a numeric chat id. */
+function parseChannelRef(raw: string): string | null {
+  const text = raw.trim();
+  if (/^-?\d{5,20}$/.test(text)) return text;
+  const name = /^(?:https?:\/\/)?(?:t|telegram)\.me\/([A-Za-z]\w{3,31})\/?$/i.exec(text)?.[1] ?? /^@?([A-Za-z]\w{3,31})$/.exec(text)?.[1];
+  return name ? `@${name}` : null;
+}
+
+type BotReply = { ok: boolean; result?: unknown; description?: string };
+/** Bot API call whose reply matters (reading chats and memberships). */
+export type BotQuery = (method: string, payload: Record<string, unknown>) => Promise<BotReply>;
+
+function tokenBotQuery(env: WorkerEnv): BotQuery | null {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  if (!token || token.includes('REPLACE_WITH')) return null;
+  return (method, payload) => fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(5000),
+    body: JSON.stringify(payload),
+  }).then((r) => r.json() as Promise<BotReply>).catch(() => ({ ok: false, description: 'network' }));
+}
+
+const SUBSCRIPTION_CACHE_MS = 5 * 60_000;
+
+/** Sends one Bot API call; resolves true on success. */
+export type BotApiCaller = (method: string, payload: Record<string, unknown>) => Promise<boolean>;
+
+export interface AppOptions {
+  /** Replaces direct HTTPS calls to api.telegram.org (e.g. Telegram Serverless' `api`). */
+  botApi?: BotApiCaller;
+  botQuery?: BotQuery;
+  /** Returns an already-verified Telegram user for this request (Serverless endpoints). */
+  trustedUser?: (request: Request) => VerifiedTelegramUser | null;
+}
+
+function tokenBotApi(env: WorkerEnv): BotApiCaller | null {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  if (!token || token.includes('REPLACE_WITH')) return null;
+  return async (method, payload) => {
+    // A Blob in the payload is a file upload, which Telegram takes as multipart form data.
+    const hasFile = Object.values(payload).some((value) => value instanceof Blob);
+    let body: string | FormData;
+    if (hasFile) {
+      body = new FormData();
+      for (const [key, value] of Object.entries(payload)) {
+        if (value instanceof Blob) body.append(key, value, `chek.${value.type === 'application/pdf' ? 'pdf' : value.type === 'image/png' ? 'png' : 'jpg'}`);
+        else if (value !== undefined) body.append(key, typeof value === 'object' ? JSON.stringify(value) : String(value));
+      }
+    } else {
+      body = JSON.stringify(payload);
+    }
+    const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST',
+      headers: hasFile ? undefined : { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(hasFile ? 20_000 : 5000),
+      body,
+    }).catch(() => null);
+    return Boolean(response?.ok);
+  };
+}
+
+export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => WorkerEnv, options: AppOptions = {}) {
   const app = new Hono<{ Bindings: WorkerEnv; Variables: Variables }>();
+  // Branding from env (wrangler.toml) wins over what is stored in the DB.
+  const loadSettings = async (env: WorkerEnv) => {
+    const settings = await repo.getPublicSettings();
+    if (env.STORE_NAME) settings.storeName = env.STORE_NAME;
+    if (env.STORE_LOGO_TEXT) settings.logoText = env.STORE_LOGO_TEXT;
+    if (env.STORE_ACCENT) settings.accentColor = env.STORE_ACCENT;
+    if (env.STORE_ACCENT_BRIGHT) settings.accentBright = env.STORE_ACCENT_BRIGHT;
+    if (env.TELEGRAM_BOT_USERNAME) settings.botUsername = env.TELEGRAM_BOT_USERNAME;
+    return settings;
+  };
 
   // Request ID + Security headers
   app.use('*', async (c, next) => {
@@ -130,13 +237,70 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     const secret = env.SESSION_SECRET || 'dev-insecure-session-secret-change-me';
     const authHeader = c.req.header('Authorization');
     let session: SessionPayload | null = null;
-    if (authHeader?.startsWith('Bearer ')) {
+    const trusted = options.trustedUser?.(c.req.raw);
+    if (trusted) {
+      const now = Math.floor(Date.now() / 1000);
+      session = { sub: trusted.telegramId, firstName: trusted.firstName, username: trusted.username, iat: now, exp: now + 3600 };
+    } else if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.slice(7).trim();
       session = await verifySessionToken(token, secret);
     }
     c.set('session', session);
     await next();
   });
+
+  // Creates/updates the user and grants admin to usernames pre-approved by the owner.
+  const ensureUser = async (env: WorkerEnv, input: Omit<Parameters<StoreRepository['getOrCreateUser']>[0], 'bootstrapAdminIds'>) => {
+    let user = await repo.getOrCreateUser({ ...input, bootstrapAdminIds: parseAdminIds(env.TELEGRAM_ADMIN_IDS) });
+    const username = user.username?.toLowerCase();
+    if (!user.role && username && parseAdminUsernames(env.TELEGRAM_ADMIN_USERNAMES).includes(username)) {
+      await repo.setAdmin(user.telegramId, 'admin');
+      await repo.addAuditLog({
+        actorId: 'system', actorRole: 'owner', action: 'admin_added',
+        targetType: 'user', targetId: user.telegramId, summary: `@${user.username} (TELEGRAM_ADMIN_USERNAMES)`,
+      });
+      user = (await repo.getUser(user.telegramId)) ?? user;
+    }
+    return user;
+  };
+
+  const subscribedUntil = new Map<string, number>();
+
+  /** Is the user in the channel? Fails open when Telegram cannot say (e.g. the bot lost its admin rights). */
+  const isSubscribed = async (query: BotQuery, channelId: string, userId: string) => {
+    const key = `${channelId}:${userId}`;
+    if ((subscribedUntil.get(key) ?? 0) > Date.now()) return true;
+    const reply = await query('getChatMember', { chat_id: channelId, user_id: Number(userId) });
+    let member: boolean;
+    if (reply.ok) {
+      const result = reply.result as { status?: string; is_member?: boolean };
+      member = ['creator', 'administrator', 'member'].includes(result.status ?? '') || (result.status === 'restricted' && result.is_member === true);
+    } else {
+      member = !/user not found|member not found|participant_id_invalid|user_not_participant/i.test(reply.description ?? '');
+      if (member) {
+        console.warn('subscription check unavailable', channelId, reply.description);
+        return true;
+      }
+    }
+    if (member) {
+      if (subscribedUntil.size > 5000) subscribedUntil.clear();
+      subscribedUntil.set(key, Date.now() + SUBSCRIPTION_CACHE_MS);
+    }
+    return member;
+  };
+
+  const accessStatus = async (env: WorkerEnv, userId: string): Promise<AccessStatus> => {
+    const user = await repo.getUser(userId);
+    // Local development has no Telegram client to share a contact from.
+    const phoneRequired = !user?.phone && env.DEV_MOCK_AUTH !== 'true';
+    const staff = await repo.getAdminRole(userId, parseAdminIds(env.TELEGRAM_ADMIN_IDS));
+    const query = options.botQuery ?? tokenBotQuery(env);
+    const required = staff || !query ? [] : (await repo.getPublicSettings()).requiredChannels ?? [];
+    const channels = await Promise.all(required.map(async (channel) => ({
+      ...channel, subscribed: await isSubscribed(query!, channel.id, userId),
+    })));
+    return { ok: !phoneRequired && channels.every((channel) => channel.subscribed), phoneRequired, channels };
+  };
 
   const requireAuth = async (c: AppContext, next: AppNext) => {
     const session = c.get('session');
@@ -167,13 +331,38 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
   // Public Settings
   app.get('/api/settings/public', async (c) => {
     c.header('Cache-Control', 'public, max-age=30');
-    const settings = await repo.getPublicSettings();
-    const env = getEnv(c);
-    if (env.STORE_NAME) settings.storeName = env.STORE_NAME;
-    if (env.STORE_ACCENT) settings.accentColor = env.STORE_ACCENT;
-    if (env.STORE_ACCENT_BRIGHT) settings.accentBright = env.STORE_ACCENT_BRIGHT;
-    if (env.TELEGRAM_BOT_USERNAME) settings.botUsername = env.TELEGRAM_BOT_USERNAME;
+    const { requiredChannels: _hidden, ...settings } = await loadSettings(getEnv(c));
     return c.json(settings);
+  });
+
+  // Illustrated product picture for the sample foreign catalog (no external image host needed).
+  app.get('/api/demo-image/:name', (c) => {
+    const esc = (text: string) => text.replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
+    const name = esc(decodeURIComponent(c.req.param('name')!.replace(/\.svg$/, '')).slice(0, 40));
+    const brand = esc((c.req.query('b') || '').slice(0, 20));
+    const hex = /^#[0-9a-fA-F]{6}$/.test(c.req.query('c') || '') ? c.req.query('c')! : '#6a2bd9';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 600">
+<defs>
+<linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#f6f3ff"/><stop offset="1" stop-color="#e9e4f7"/></linearGradient>
+<linearGradient id="body" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${hex}"/><stop offset="1" stop-color="${hex}" stop-opacity=".78"/></linearGradient>
+<linearGradient id="glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity=".35"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+<filter id="sh" x="-30%" y="-30%" width="160%" height="160%"><feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#2a1660" flood-opacity=".22"/></filter>
+</defs>
+<rect width="600" height="600" fill="url(#bg)"/>
+<circle cx="470" cy="120" r="150" fill="${hex}" opacity=".10"/>
+<g filter="url(#sh)" transform="rotate(-8 300 300)">
+<rect x="190" y="90" width="220" height="430" rx="42" fill="url(#body)" stroke="#000" stroke-opacity=".12" stroke-width="3"/>
+<rect x="190" y="90" width="220" height="430" rx="42" fill="url(#glass)"/>
+<rect x="212" y="114" width="104" height="104" rx="30" fill="#000" fill-opacity=".18"/>
+<circle cx="242" cy="144" r="20" fill="#111" stroke="#fff" stroke-opacity=".35" stroke-width="4"/>
+<circle cx="288" cy="144" r="20" fill="#111" stroke="#fff" stroke-opacity=".35" stroke-width="4"/>
+<circle cx="242" cy="190" r="20" fill="#111" stroke="#fff" stroke-opacity=".35" stroke-width="4"/>
+<circle cx="290" cy="190" r="6" fill="#fff" fill-opacity=".7"/>
+<text x="300" y="400" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="22" font-weight="700" fill="#fff" fill-opacity=".85">${brand}</text>
+</g>
+<text x="300" y="566" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="800" fill="#1b1530">${name}</text>
+</svg>`;
+    return c.body(svg, 200, { 'Content-Type': 'image/svg+xml; charset=utf-8', 'Cache-Control': 'public, max-age=86400' });
   });
 
   // Public Catalog endpoints
@@ -195,6 +384,7 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
 
   app.get('/api/catalog', async (c) => {
     c.header('Cache-Control', 'public, max-age=15');
+    const market = c.req.query('market') === 'global' ? 'global' : 'local';
     const q = c.req.query('q') || '';
     const department = c.req.query('department') || '';
     const category = c.req.query('category') || '';
@@ -215,6 +405,7 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     const deptBySlug = new Map(depts.map((d) => [d.slug, d.id]));
 
     let filtered = all.filter((p) => {
+      if ((p.market ?? 'local') !== market) return false;
       if (department) {
         const deptId = deptBySlug.get(department as 'pc' | 'mobile' | 'camera') ?? department;
         if (p.departmentId !== deptId) return false;
@@ -261,8 +452,8 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
         if (a.featuredRank !== b.featuredRank) return a.featuredRank - b.featuredRank;
         return a.id.localeCompare(b.id);
       }
-      if (sort === 'newest') {
-        const cmp = b.createdAt.localeCompare(a.createdAt);
+      if (sort === 'newest' || sort === 'oldest') {
+        const cmp = sort === 'newest' ? b.createdAt.localeCompare(a.createdAt) : a.createdAt.localeCompare(b.createdAt);
         return cmp !== 0 ? cmp : a.id.localeCompare(b.id);
       }
       if (sort === 'price_asc') {
@@ -283,6 +474,17 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     return c.json({ items, total, limit, offset });
   });
 
+  app.get('/api/global/brands', async (c) => {
+    const [brands, products] = await Promise.all([repo.listBrands(), repo.listProducts(false)]);
+    const counts = new Map<string, number>();
+    for (const product of products) {
+      if (product.market === 'global') counts.set(product.brandId, (counts.get(product.brandId) ?? 0) + 1);
+    }
+    return c.json({ items: brands.filter((brand) => counts.has(brand.id)).map((brand) => ({
+      ...brand, modelCount: counts.get(brand.id)!,
+    })) });
+  });
+
   app.get('/api/products/:id', async (c) => {
     const product = await repo.getProductById(c.req.param('id'));
     if (!product || !product.published) {
@@ -293,6 +495,12 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
 
   // Telegram Auth
   app.post('/api/auth/telegram', async (c) => {
+    const trustedUser = options.trustedUser?.(c.req.raw);
+    if (trustedUser) {
+      const user = await ensureUser(getEnv(c), trustedUser);
+      // The platform authenticates every call, so no bearer token is needed.
+      return c.json({ token: 'platform-session', user });
+    }
     const body = await c.req.json().catch(() => null);
     const parsed = telegramAuthSchema.safeParse(body);
     if (!parsed.success) {
@@ -301,10 +509,7 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     const env = getEnv(c);
     try {
       const verified = await verifyTelegramInitData(parsed.data.initData, env.TELEGRAM_BOT_TOKEN || '');
-      const user = await repo.getOrCreateUser({
-        ...verified,
-        bootstrapAdminIds: parseAdminIds(env.TELEGRAM_ADMIN_IDS),
-      });
+      const user = await ensureUser(env, verified);
       const secret = env.SESSION_SECRET || 'dev-insecure-session-secret-change-me';
       const token = await mintSessionToken(
         { sub: user.telegramId, firstName: user.firstName, username: user.username, role: user.role },
@@ -328,11 +533,10 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     if (!parsed.success) {
       return c.json({ code: 'VALIDATION_ERROR', message: 'Invalid mock user', requestId: c.get('requestId') }, 422);
     }
-    const user = await repo.getOrCreateUser({
+    const user = await ensureUser(env, {
       telegramId: parsed.data.telegramId,
       firstName: parsed.data.firstName,
       username: parsed.data.username,
-      bootstrapAdminIds: parseAdminIds(env.TELEGRAM_ADMIN_IDS),
     });
     const secret = env.SESSION_SECRET || 'dev-insecure-session-secret-change-me';
     const token = await mintSessionToken(
@@ -356,6 +560,23 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       repo.getContestStatus(session.sub),
     ]);
     return c.json({ user, cart, favorites, wishes, addresses, contest });
+  });
+
+  // Phone number and channel subscriptions needed before the app opens
+  app.get('/api/me/access', requireAuth, async (c) => {
+    c.header('Cache-Control', 'no-store');
+    return c.json(await accessStatus(getEnv(c), c.get('session')!.sub));
+  });
+
+  app.post('/api/me/phone', requireAuth, async (c) => {
+    const session = c.get('session')!;
+    const body = (await c.req.json().catch(() => null)) as { contact?: unknown } | null;
+    const contact = typeof body?.contact === 'string' ? body.contact.slice(0, 4096) : '';
+    const raw = await verifySharedContact(contact, getEnv(c).TELEGRAM_BOT_TOKEN || '', session.sub).catch(() => null);
+    const phone = raw ? normalizePhone(raw) : null;
+    if (!phone) return c.json({ code: 'INVALID_CONTACT', message: 'Telefon raqam tasdiqlanmadi' }, 422);
+    await repo.updateUser(session.sub, { phone });
+    return c.json({ ok: true });
   });
 
   app.patch('/api/me', requireAuth, async (c) => {
@@ -505,6 +726,15 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       return c.json({ code: 'VALIDATION_ERROR', message: parsed.error.issues[0]?.message || 'Invalid order data', requestId: c.get('requestId') }, 422);
     }
 
+    const access = await accessStatus(getEnv(c), session.sub);
+    if (!access.ok) {
+      return c.json({
+        code: access.phoneRequired ? 'PHONE_REQUIRED' : 'SUBSCRIPTION_REQUIRED',
+        message: access.phoneRequired ? 'Avval telefon raqamingizni ulashing' : 'Avval kanallarga obuna bo‘ling',
+        requestId: c.get('requestId'),
+      }, 403);
+    }
+
     const data = parsed.data;
     const settings = await repo.getPublicSettings();
     const deliveryCfg = settings.deliveryOptions[data.deliveryType];
@@ -538,6 +768,7 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       subtotalMinor += lineTotalMinor;
       snapshots.push({
         productId: product.id,
+        market: product.market,
         variantId: variant.id,
         sku: variant.sku,
         itemNumber: product.itemNumber,
@@ -548,6 +779,10 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
         unitPriceMinor: variant.priceMinor,
         lineTotalMinor,
       });
+    }
+
+    if (data.paymentMethod === 'cash' && snapshots.some((item) => item.market === 'global')) {
+      return c.json({ code: 'PAYMENT_NOT_ALLOWED', message: 'Xorijiy tovarlar uchun faqat karta orqali to‘lanadi', requestId: c.get('requestId') }, 422);
     }
 
     const deliveryFeePending = deliveryCfg.feeManualQuote;
@@ -594,27 +829,28 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     };
 
     try {
-      const result = await repo.createOrderAtomic({ order, clearCart: data.clearCart });
-      if (!result.deduplicated) {
-        const env = getEnv(c);
-        const staff = await repo.listAdmins(parseAdminIds(env.TELEGRAM_ADMIN_IDS));
-        const products = order.items.map((item) => `${item.quantity} × ${item.title.uz}`).join(', ').slice(0, 300);
-        const total = new Intl.NumberFormat('uz-UZ').format(order.totalUzs);
-        const summary = [
-          `🛍 Yangi buyurtma · ${order.publicOrderCode}`,
-          products,
-          `${total} so‘m${order.deliveryFeePending ? ' + yetkazish' : ''}`,
-          `Mijoz: ${order.recipientName}`,
-        ].join('\n');
-        for (const admin of staff.filter(({ role }) => role === 'owner' || role === 'admin')) {
-          await repo.enqueueNotification({
-            recipientTelegramId: admin.telegramId,
-            eventType: 'new_order',
-            messageText: summary,
-            nextAttemptAt: now.toISOString(),
-          });
-        }
+      const env = getEnv(c);
+      const staff = await repo.listAdmins(parseAdminIds(env.TELEGRAM_ADMIN_IDS));
+      const isGlobal = order.items.some((item) => item.market === 'global');
+      const summary = formatAdminOrderMessage(order, undefined, await repo.getUser(order.userId));
+      if (isGlobal && !data.passport) {
+        return c.json({ code: 'VALIDATION_ERROR', message: 'Xorijdan buyurtma uchun pasport seriyasi va raqamini kiriting.' }, 422);
       }
+      const passportSecret = env.ORDER_PASSPORT_SECRET || env.SESSION_SECRET;
+      if (isGlobal && !passportSecret) {
+        return c.json({ code: 'CONFIGURATION_ERROR', message: 'Xorijiy buyurtma sozlamalari to‘liq emas.' }, 503);
+      }
+      const encryptedPassport = isGlobal && data.passport && passportSecret
+        ? await encryptPassport(data.passport, order.id, passportSecret)
+        : undefined;
+      const notifications = staff.filter(({ role }) => role === 'owner' || role === 'admin').map((admin) => ({
+        recipientTelegramId: admin.telegramId,
+        eventType: 'new_order',
+        messageText: summary,
+        orderId: order.id,
+        nextAttemptAt: now.toISOString(),
+      }));
+      const result = await repo.createOrderAtomic({ order, clearCart: data.clearCart, notifications, encryptedPassport });
       return c.json({ order: result.order, deduplicated: result.deduplicated }, result.deduplicated ? 200 : 201);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'ORDER_FAILED';
@@ -670,16 +906,14 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       return c.json({ code: 'AWAITING_QUOTE', message: 'Operator must confirm delivery fee first', requestId: c.get('requestId') }, 409);
     }
 
-    const formData = await c.req.formData().catch(() => null);
-    const file = formData?.get('receipt');
-    if (!file || !(file instanceof File)) {
+    const bytes = await readUpload(c, 'receipt');
+    if (!bytes) {
       return c.json({ code: 'VALIDATION_ERROR', message: 'Receipt file is required', requestId: c.get('requestId') }, 422);
     }
-    if (file.size === 0 || file.size > MAX_RECEIPT_BYTES) {
+    if (bytes.length === 0 || bytes.length > MAX_RECEIPT_BYTES) {
       return c.json({ code: 'FILE_TOO_LARGE', message: 'Receipt must be between 1B and 5MB', requestId: c.get('requestId') }, 422);
     }
 
-    const bytes = new Uint8Array(await file.arrayBuffer());
     const detectedMime = detectReceiptSignature(bytes);
     if (!detectedMime) {
       return c.json({ code: 'INVALID_FILE_TYPE', message: 'Only JPG, PNG, or PDF files are allowed', requestId: c.get('requestId') }, 422);
@@ -695,6 +929,17 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     }
 
     const updated = await repo.attachReceipt(order.id, receiptKey, detectedMime, session.sub);
+    // Tell owners/admins a receipt is waiting, with approve/reject buttons.
+    const staff = await repo.listAdmins(parseAdminIds(env.TELEGRAM_ADMIN_IDS)).catch(() => []);
+    for (const admin of staff.filter(({ role }) => role === 'owner' || role === 'admin')) {
+      await repo.enqueueNotification({
+        recipientTelegramId: admin.telegramId,
+        eventType: 'receipt_submitted',
+        messageText: formatAdminOrderMessage(updated, '🧾 Mijoz to‘lov chekini yubordi', await repo.getUser(updated.userId)),
+        orderId: updated.id,
+        nextAttemptAt: new Date().toISOString(),
+      });
+    }
     return c.json({ order: updated });
   });
 
@@ -792,11 +1037,25 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
         awaitingQuoteCount,
         lowStockCount: lowStockProducts.length,
       },
-      orders,
+      orders: await Promise.all(orders.map(async (order) => {
+        const buyer = await repo.getUser(order.userId);
+        return { ...order, buyer: buyer ? { firstName: buyer.firstName, username: buyer.username } : undefined };
+      })),
       products,
       auditLogs: auditLogs.slice(0, 30),
       wishes,
     });
+  });
+
+  app.get('/api/admin/orders/:id/passport', requireAdmin(['owner', 'admin']), async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const id = c.req.param('id')!;
+    const value = await repo.getEncryptedPassport(id);
+    if (!value) return c.json({ message: 'Pasport ma’lumoti topilmadi.' }, 404);
+    const env = getEnv(c);
+    const secret = env.ORDER_PASSPORT_SECRET || env.SESSION_SECRET;
+    if (!secret) return c.json({ message: 'Pasportni o‘qish sozlamalari to‘liq emas.' }, 503);
+    return c.json({ passport: await decryptPassport(value, id, secret) });
   });
 
   app.get('/api/admin/team', requireAdmin(['owner', 'admin']), async (c) => {
@@ -805,9 +1064,16 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
   });
 
   app.put('/api/admin/team/:id', requireAdmin(['owner', 'admin']), async (c) => {
-    const id = c.req.param('id')!;
+    let id = decodeURIComponent(c.req.param('id')!).trim();
+    if (/^@?[A-Za-z][A-Za-z0-9_]{3,31}$/.test(id)) {
+      const user = await repo.findUserByUsername(id.replace(/^@/, ''));
+      if (!user) {
+        return c.json({ message: `${id.startsWith('@') ? id : '@' + id} hali botga /start yubormagan. Avval botni ochsin yoki Telegram ID kiriting.` }, 404);
+      }
+      id = user.telegramId;
+    }
     if (!/^[1-9]\d{0,15}$/.test(id) || !Number.isSafeInteger(Number(id))) {
-      return c.json({ message: 'Telegram ID raqam bo‘lishi kerak' }, 422);
+      return c.json({ message: 'Telegram ID yoki @username kiriting' }, 422);
     }
     const owners = parseAdminIds(getEnv(c).TELEGRAM_ADMIN_IDS);
     if (!owners.includes(id)) {
@@ -835,23 +1101,37 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
   app.post('/api/admin/product-images', requireAdmin(['owner', 'admin']), async (c) => {
     const maxBytes = 5 * 1024 * 1024;
     if (Number(c.req.header('Content-Length')) > maxBytes + 4096) return c.json({ message: 'Rasm hajmi 5 MB dan oshmasin' }, 413);
-    const form = await c.req.formData().catch(() => null);
-    const file = form?.get('image');
-    if (!(file instanceof File) || !file.size || file.size > maxBytes) {
+    const data = await readUpload(c, 'image');
+    if (!data || !data.length || data.length > maxBytes) {
       return c.json({ message: '5 MB gacha JPG yoki PNG yuklang' }, 422);
     }
-    const data = new Uint8Array(await file.arrayBuffer());
     const mime = detectReceiptSignature(data);
     if (mime !== 'image/jpeg' && mime !== 'image/png') return c.json({ message: 'JPG yoki PNG rasm yuklang' }, 422);
     const id = crypto.randomUUID();
-    await repo.saveReceiptBytes(`product-images/${id}`, data, mime);
-    return c.json({ url: new URL(`/api/product-images/${id}`, c.req.url).href }, 201);
+    const key = `product-images/${id}`;
+    const bucket = getEnv(c).MEDIA_BUCKET;
+    if (bucket) {
+      await bucket.put(key, data, { httpMetadata: { contentType: mime } });
+    } else {
+      await repo.saveReceiptBytes(key, data, mime);
+    }
+    return c.json({ url: new URL(`/api/product-images/${id}`, getEnv(c).WEBAPP_URL || c.req.url).href }, 201);
   });
 
   app.get('/api/product-images/:id', async (c) => {
     const id = c.req.param('id')!;
     if (!/^[a-f0-9-]{36}$/.test(id)) return c.notFound();
-    const file = await repo.getReceiptBytes(`product-images/${id}`);
+    const key = `product-images/${id}`;
+    const object = await getEnv(c).MEDIA_BUCKET?.get(key);
+    if (object) {
+      return new Response(object.body, {
+        headers: {
+          'Content-Type': object.httpMetadata?.contentType ?? 'application/octet-stream',
+          'Cache-Control': 'public, max-age=31536000, immutable',
+        },
+      });
+    }
+    const file = await repo.getReceiptBytes(key);
     if (!file) return c.notFound();
     return new Response(file.data as BodyInit, {
       headers: { 'Content-Type': file.mime, 'Cache-Control': 'public, max-age=31536000, immutable' },
@@ -868,10 +1148,52 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     const d = parsed.data;
     const now = new Date().toISOString();
     const productId = d.id || `prod-${Date.now()}`;
-    const variantId = d.variant.id || `var-${Date.now()}`;
+    const inputVariants = d.variants ?? (d.variant ? [d.variant] : []);
+
+    const previous = d.id ? await repo.getProductById(d.id) : null;
+    if (d.id && !previous) return c.json({ message: 'Mahsulot topilmadi.' }, 404);
+    const invalidImage = d.gallery.some((image) => {
+      if (previous?.gallery.includes(image)) return false;
+      const url = URL.canParse(image) ? new URL(image) : null;
+      return !url || !['https:', 'http:'].includes(url.protocol);
+    });
+    if (invalidImage) return c.json({ message: 'Rasm uchun HTTPS yoki HTTP havolasini kiriting.' }, 422);
+
+    const stamp = Date.now();
+    const variants: ProductVariant[] = inputVariants.map((v, index) => {
+      const previousVariant = v.id ? previous?.variants.find((item) => item.id === v.id) : undefined;
+      return {
+        id: previousVariant?.id ?? `var-${stamp}-${index}`,
+        productId,
+        sku: v.sku,
+        label: { uz: v.labelUz, ru: v.labelRu },
+        colorName: v.colorNameUz ? { uz: v.colorNameUz, ru: v.colorNameRu || v.colorNameUz } : undefined,
+        colorHex: v.colorHex ?? previousVariant?.colorHex,
+        memoryGb: v.memoryGb,
+        size: v.size || undefined,
+        media: previousVariant?.media ?? [],
+        priceMinor: v.priceMinor,
+        oldPriceMinor: v.oldPriceMinor,
+        currency: 'USD',
+        onHand: v.onHand,
+        reserved: previousVariant?.reserved ?? 0,
+        soldCount: previousVariant?.soldCount ?? 0,
+        enabled: true,
+      };
+    });
+    // Variants no longer listed by the admin are disabled (kept for order history).
+    const removedIds = new Set(d.removedVariantIds);
+    if (d.variants && previous) {
+      for (const item of previous.variants) if (!variants.some((v) => v.id === item.id)) removedIds.add(item.id);
+    }
+    const removed = (previous?.variants ?? []).filter((item) => removedIds.has(item.id) && !variants.some((v) => v.id === item.id));
+    if (variants.some((v) => v.onHand < v.reserved) || removed.some((v) => v.reserved > 0)) {
+      return c.json({ message: 'Ombor soni band qilingan zaxiradan kam bo‘lishi mumkin emas.' }, 409);
+    }
 
     const product: Product = {
       id: productId,
+      market: d.market ?? previous?.market ?? 'local',
       sku: d.sku,
       slug: d.sku.toLowerCase(),
       itemNumber: d.itemNumber,
@@ -883,8 +1205,10 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       series: d.series,
       condition: d.condition,
       isNewArrival: d.isNewArrival,
-      tags: [],
-      searchTokens: buildSearchTokens([d.titleUz, d.titleRu, d.sku, d.itemNumber, d.series]),
+      tags: previous?.tags ?? [],
+      warrantyText: previous?.warrantyText,
+      searchTokens: buildSearchTokens([d.titleUz, d.titleRu, d.sku, d.itemNumber, d.series,
+        ...variants.flatMap((v) => [v.label.uz, v.label.ru, v.size ?? ''])]),
       specs: d.specs,
       gallery: d.gallery,
       compatibilityMode: d.compatibilityMode,
@@ -893,40 +1217,32 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       featuredRank: d.featuredRank,
       published: d.published,
       archived: false,
-      priceFromMinor: d.variant.priceMinor,
-      oldPriceFromMinor: d.variant.oldPriceMinor,
-      stockSummary: d.variant.onHand,
-      soldCountSummary: 0,
-      createdAt: now,
+      priceFromMinor: Math.min(...variants.map((v) => v.priceMinor)),
+      oldPriceFromMinor: variants.find((v) => v.oldPriceMinor)?.oldPriceMinor,
+      stockSummary: variants.reduce((sum, v) => sum + Math.max(0, v.onHand - v.reserved), 0),
+      soldCountSummary: previous?.soldCountSummary ?? 0,
+      createdAt: previous?.createdAt ?? now,
       updatedAt: now,
     };
 
-    const variant: ProductVariant = {
-      id: variantId,
-      productId,
-      sku: d.variant.sku,
-      label: { uz: d.variant.labelUz, ru: d.variant.labelRu },
-      colorName: d.variant.colorNameUz ? { uz: d.variant.colorNameUz, ru: d.variant.colorNameRu || d.variant.colorNameUz } : undefined,
-      memoryGb: d.variant.memoryGb,
-      size: d.variant.size,
-      media: [],
-      priceMinor: d.variant.priceMinor,
-      oldPriceMinor: d.variant.oldPriceMinor,
-      currency: 'USD',
-      onHand: d.variant.onHand,
-      reserved: 0,
-      soldCount: 0,
-      enabled: true,
-    };
-
-    const saved = await repo.upsertProduct(product, variant);
+    let saved: Awaited<ReturnType<typeof repo.upsertProduct>> | null = null;
+    try {
+      for (const item of removed) saved = await repo.upsertProduct(product, { ...item, enabled: false });
+      for (const variant of variants) saved = await repo.upsertProduct(product, variant);
+    } catch (error) {
+      if (error instanceof Error && error.message === 'VARIANT_INVENTORY_CONFLICT') {
+        return c.json({ message: 'Ombor soni band qilingan zaxiradan kam bo‘lishi mumkin emas.' }, 409);
+      }
+      throw error;
+    }
+    if (!saved) return c.json({ message: 'Mahsulotni saqlab bo‘lmadi.' }, 500);
     await repo.addAuditLog({
       actorId: session.sub,
       actorRole: 'admin',
       action: 'product_upsert',
       targetType: 'product',
       targetId: saved.id,
-      summary: `Upserted ${saved.sku} (${saved.title.uz})`,
+      summary: `Upserted ${saved.sku} (${saved.title.uz}) · ${variants.length} variant`,
     });
     return c.json({ item: saved }, 201);
   });
@@ -957,7 +1273,8 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       await repo.enqueueNotification({
         recipientTelegramId: order.userId,
         eventType: `order_${order.fulfillmentStatus}`,
-        messageText: `Buyurtma ${order.publicOrderCode} holati yangilandi: ${order.fulfillmentStatus}`,
+        messageText: `Buyurtma #${order.publicOrderCode}: ${STATUS_LABELS[order.fulfillmentStatus] ?? order.fulfillmentStatus}`,
+        orderId: order.id,
         nextAttemptAt: new Date().toISOString(),
       });
       return c.json({ order });
@@ -992,6 +1309,96 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
         'Cache-Control': 'no-store',
       },
     });
+  });
+
+  // Channels users must join before the app opens
+  const listChannels = async () => (await repo.getPublicSettings()).requiredChannels ?? [];
+
+  app.get('/api/admin/channels', requireAdmin(['owner', 'admin']), async (c) => {
+    c.header('Cache-Control', 'no-store');
+    const query = options.botQuery ?? tokenBotQuery(getEnv(c));
+    const channels = await listChannels();
+    const me = channels.length ? await query?.('getMe', {}) : undefined;
+    const botId = (me?.result as { id?: number } | undefined)?.id;
+    return c.json({ channels: await Promise.all(channels.map(async (channel) => {
+      const reply = botId ? await query?.('getChatMember', { chat_id: channel.id, user_id: botId }) : undefined;
+      return { ...channel, botIsAdmin: (reply?.result as { status?: string } | undefined)?.status === 'administrator' };
+    })) });
+  });
+
+  app.post('/api/admin/channels', requireAdmin(['owner', 'admin']), async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { channel?: unknown } | null;
+    const ref = typeof body?.channel === 'string' ? parseChannelRef(body.channel) : null;
+    if (!ref) return c.json({ message: '@kanal, t.me/kanal yoki -100… ID kiriting.' }, 422);
+    const query = options.botQuery ?? tokenBotQuery(getEnv(c));
+    if (!query) return c.json({ message: 'Bot tokeni sozlanmagan.' }, 503);
+
+    const chatReply = await query('getChat', { chat_id: ref });
+    const chat = chatReply.result as { id?: number; type?: string; title?: string; username?: string; invite_link?: string } | undefined;
+    if (!chatReply.ok || !chat?.id || !['channel', 'supergroup'].includes(chat.type ?? '')) {
+      return c.json({ message: 'Kanal topilmadi. Nomini tekshiring va botni kanalga admin qiling.' }, 422);
+    }
+    const id = String(chat.id);
+    const me = (await query('getMe', {})).result as { id?: number } | undefined;
+    const member = (await query('getChatMember', { chat_id: id, user_id: me?.id })).result as { status?: string } | undefined;
+    if (member?.status !== 'administrator') {
+      return c.json({ message: 'Avval botni shu kanalga admin qiling, keyin qayta qo‘shing.' }, 422);
+    }
+    let url = chat.username ? `https://t.me/${chat.username}` : chat.invite_link;
+    if (!url) {
+      const link = await query('createChatInviteLink', { chat_id: id });
+      url = (link.result as { invite_link?: string } | undefined)?.invite_link;
+    }
+    if (!url) return c.json({ message: 'Yopiq kanal uchun botga “taklif havolasi” huquqini bering.' }, 422);
+
+    const existing = (await listChannels()).filter((channel) => channel.id !== id);
+    if (existing.length >= 10) return c.json({ message: 'Ko‘pi bilan 10 ta kanal qo‘shish mumkin.' }, 422);
+    const channels = [...existing, { id, title: chat.title || url, url }];
+    await repo.updatePublicSettings({ requiredChannels: channels }, c.get('session')!.sub);
+    return c.json({ channels }, 201);
+  });
+
+  app.delete('/api/admin/channels/:id', requireAdmin(['owner', 'admin']), async (c) => {
+    const id = c.req.param('id')!;
+    const channels = (await listChannels()).filter((channel) => channel.id !== id);
+    await repo.updatePublicSettings({ requiredChannels: channels }, c.get('session')!.sub);
+    return c.json({ channels });
+  });
+
+  // Cards buyers transfer money to
+  const saveCards = async (actorId: string, cards: PaymentMethodCard[], summary: string) => {
+    await repo.updatePublicSettings({ paymentCards: cards, paymentCardsEnabled: cards.some((card) => card.enabled) }, actorId);
+    await repo.addAuditLog({ actorId, actorRole: 'admin', action: 'payment_cards', targetType: 'settings', targetId: 'cards', summary });
+  };
+  const listCards = async () => (await repo.getPublicSettings()).paymentCards.filter((card) => card.holderName !== 'DEMO MERCHANT');
+
+  app.post('/api/admin/cards', requireAdmin(['owner', 'admin']), async (c) => {
+    const parsed = adminCardsSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return c.json({ message: '16 xonali karta raqami va karta egasini kiriting.' }, 422);
+    const added = parsed.data.cards.map((card): PaymentMethodCard => ({
+      id: `card-${crypto.randomUUID()}`,
+      provider: card.provider,
+      network: card.network,
+      currencyLabel: "so'm",
+      cardNumberMaskedOrConfigured: card.number,
+      holderName: card.holderName,
+      enabled: true,
+    }));
+    // Adding a number again replaces the old entry.
+    const byNumber = new Map([...await listCards(), ...added].map((card) => [card.cardNumberMaskedOrConfigured.replace(/\s/g, ''), card]));
+    if (byNumber.size > 10) return c.json({ message: 'Ko‘pi bilan 10 ta karta qo‘shish mumkin.' }, 422);
+    const cards = [...byNumber.values()];
+    await saveCards(c.get('session')!.sub, cards, `Karta qo‘shildi: ${added.map((card) => `•••• ${card.cardNumberMaskedOrConfigured.slice(-4)}`).join(', ')}`);
+    return c.json({ cards }, 201);
+  });
+
+  app.delete('/api/admin/cards/:id', requireAdmin(['owner', 'admin']), async (c) => {
+    const before = await listCards();
+    const target = before.find((card) => card.id === c.req.param('id'));
+    if (!target) return c.json({ message: 'Karta topilmadi.' }, 404);
+    const cards = before.filter((card) => card !== target);
+    await saveCards(c.get('session')!.sub, cards, `Karta o‘chirildi: •••• ${target.cardNumberMaskedOrConfigured.slice(-4)}`);
+    return c.json({ cards });
   });
 
   app.patch('/api/admin/settings', requireAdmin(['owner']), async (c) => {
@@ -1033,6 +1440,68 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     });
   });
 
+  /** An admin pressed a button under an order message in Telegram. */
+  async function handleOrderButton(
+    env: WorkerEnv,
+    query: { id: string; data?: string; from: { id: number; first_name?: string; last_name?: string; username?: string }; message?: { message_id: number; chat: { id: number }; photo?: unknown; document?: unknown } },
+    requestUrl: string,
+  ) {
+    const botApi = options.botApi ?? tokenBotApi(env);
+    const answer = (text: string, alert = false) =>
+      botApi?.('answerCallbackQuery', { callback_query_id: query.id, text: text.slice(0, 190), show_alert: alert }).catch(() => false);
+    const parsed = parseCallbackData(query.data);
+    if (!parsed) return answer('Noma’lum tugma');
+
+    const actorId = String(query.from.id);
+    await ensureUser(env, {
+      telegramId: actorId,
+      firstName: query.from.first_name || 'Telegram',
+      lastName: query.from.last_name,
+      username: query.from.username,
+    }).catch(() => null);
+    const role = await repo.getAdminRole(actorId, parseAdminIds(env.TELEGRAM_ADMIN_IDS));
+    if (role !== 'owner' && role !== 'admin' && role !== 'operator') {
+      return answer('Bu amal faqat adminlar uchun', true);
+    }
+
+    let order;
+    let footer: string;
+    try {
+      order = await repo.applyAdminOrderAction({ orderId: parsed.orderId, actorId, actorRole: role, action: parsed.action });
+      const who = query.from.username ? `@${query.from.username}` : query.from.first_name || actorId;
+      footer = `✔️ ${ACTION_DONE_TEXT[parsed.action]} — ${who}`;
+      await repo.enqueueNotification({
+        recipientTelegramId: order.userId,
+        eventType: `order_${order.fulfillmentStatus}`,
+        messageText: `Buyurtma #${order.publicOrderCode}: ${ACTION_DONE_TEXT[parsed.action]}`,
+        orderId: order.id,
+        nextAttemptAt: new Date().toISOString(),
+      });
+      await answer(ACTION_DONE_TEXT[parsed.action]);
+    } catch (err) {
+      const code = err instanceof Error ? err.message : 'ACTION_FAILED';
+      await answer(ACTION_ERROR_TEXT[code] ?? code, true);
+      order = await repo.getOrderById(parsed.orderId);
+      if (!order) return;
+      footer = 'ℹ️ Holat yangilandi';
+    }
+
+    // Refresh the message so its text and buttons show the order's new state.
+    if (query.message && botApi) {
+      const base = env.WEBAPP_URL || new URL(requestUrl).origin;
+      const adminUrl = /^https:\/\//i.test(base) ? new URL('/admin', base).href : undefined;
+      const buyer = await repo.getUser(order.userId);
+      const hasFile = Boolean(query.message.photo || query.message.document);
+      await botApi(hasFile ? 'editMessageCaption' : 'editMessageText', {
+        chat_id: query.message.chat.id,
+        message_id: query.message.message_id,
+        ...(hasFile ? { caption: captionFor(order, footer, buyer) } : { text: formatAdminOrderMessage(order, footer, buyer) }),
+        parse_mode: 'HTML',
+        reply_markup: { inline_keyboard: adminOrderKeyboard(order, adminUrl) },
+      }).catch(() => false);
+    }
+  }
+
   // ============================================================================
   // TELEGRAM BOT WEBHOOK
   // ============================================================================
@@ -1045,10 +1514,17 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
 
     const update = (await c.req.json().catch(() => null)) as {
       update_id?: number;
+      callback_query?: {
+        id: string;
+        data?: string;
+        from: { id: number; first_name?: string; last_name?: string; username?: string };
+        message?: { message_id: number; chat: { id: number }; photo?: unknown; document?: unknown };
+      };
       message?: {
         chat?: { id: number };
-        from?: { id: number; first_name?: string; language_code?: string };
+        from?: { id: number; first_name?: string; last_name?: string; username?: string; language_code?: string; is_bot?: boolean };
         text?: string;
+        contact?: { phone_number: string; user_id?: number };
       };
     } | null;
 
@@ -1061,18 +1537,52 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
       return c.json({ ok: true, deduplicated: true });
     }
 
+    if (update.callback_query) {
+      await handleOrderButton(env, update.callback_query, c.req.url);
+      return c.json({ ok: true });
+    }
+
     const msg = update.message;
-    if (!msg?.chat?.id || !msg.text) {
+    if (!msg?.chat?.id || (!msg.text && !msg.contact)) {
       return c.json({ ok: true });
     }
 
     const chatId = msg.chat.id;
     const privateChat = msg.from?.id === chatId;
-    const text = msg.text.trim();
+    // Remember who talked to the bot so owners can grant admin rights by @username.
+    if (privateChat && msg.from && !msg.from.is_bot) {
+      await ensureUser(env, {
+        telegramId: String(msg.from.id),
+        firstName: msg.from.first_name || 'Telegram',
+        lastName: msg.from.last_name,
+        username: msg.from.username,
+      }).catch(() => null);
+    }
+    if (msg.contact) {
+      if (!privateChat || !msg.from) return c.json({ ok: true });
+      const ru = msg.from.language_code === 'ru';
+      // Only the sender's own number counts, not a forwarded contact card.
+      const phone = msg.contact.user_id === msg.from.id ? normalizePhone(msg.contact.phone_number) : null;
+      if (phone) await repo.updateUser(String(msg.from.id), { phone });
+      const api = options.botApi ?? tokenBotApi(env);
+      const base = env.WEBAPP_URL || new URL(c.req.url).origin;
+      await api?.('sendMessage', phone
+        ? { chat_id: chatId, text: ru ? '✅ Номер принят.' : '✅ Raqamingiz qabul qilindi.', reply_markup: { remove_keyboard: true } }
+        : { chat_id: chatId, text: ru ? 'Отправьте свой номер кнопкой ниже.' : 'Pastdagi tugma orqali o‘zingizning raqamingizni yuboring.', reply_markup: contactKeyboard(ru) });
+      if (phone && base.startsWith('https://')) {
+        await api?.('sendMessage', {
+          chat_id: chatId,
+          text: ru ? 'Магазин открыт для вас:' : 'Do‘kon siz uchun ochiq:',
+          reply_markup: { inline_keyboard: [[{ text: ru ? '🛍 Открыть магазин' : "🛍 Do'konni ochish", web_app: { url: base } }]] },
+        });
+      }
+      return c.json({ ok: true });
+    }
+    const text = (msg.text ?? '').trim();
     const [command, argument] = text.split(/\s+/);
     const action = command?.split('@')[0];
     const isRu = msg.from?.language_code === 'ru';
-    const settings = await repo.getPublicSettings();
+    const settings = await loadSettings(env);
     const webAppBase = env.WEBAPP_URL || new URL(c.req.url).origin;
 
     let replyText = '';
@@ -1089,6 +1599,12 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
     } else if (action === '/shop') {
       webAppUrl = `${webAppBase}/catalog`;
       replyText = isRu ? 'Открыть каталог магазина:' : "Do'kon katalogini ochish:";
+    } else if (action === '/global') {
+      webAppUrl = new URL('/global', webAppBase).href;
+      replyText = isRu ? 'Открыть товары из-за рубежа:' : 'Xorijiy tovarlarni ochish:';
+    } else if (action === '/admin' && privateChat && await repo.getAdminRole(String(chatId), parseAdminIds(env.TELEGRAM_ADMIN_IDS))) {
+      webAppUrl = new URL('/admin', webAppBase).href;
+      replyText = isRu ? 'Открыть панель администратора:' : 'Admin panelini ochish:';
     } else if (action === '/orders') {
       webAppUrl = `${webAppBase}/profile`;
       replyText = isRu ? 'Ваши заказы доступны в профиле:' : 'Buyurtmalaringizni profilda ko‘rishingiz mumkin:';
@@ -1107,7 +1623,18 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
         : `${settings.storeName} katalogini ochishga yordam beraman. /shop, /orders yoki /help buyrug‘idan foydalaning.`;
     }
 
-    if (env.TELEGRAM_BOT_TOKEN && !env.TELEGRAM_BOT_TOKEN.includes('REPLACE_WITH')) {
+    const botApi = options.botApi ?? tokenBotApi(env);
+    if (botApi && privateChat && action === '/start' && !(await repo.getUser(String(chatId)))?.phone) {
+      const sent = await botApi('sendMessage', {
+        chat_id: chatId,
+        text: isRu
+          ? `Добро пожаловать в ${settings.storeName}! Чтобы открыть магазин, отправьте свой номер телефона кнопкой ниже.`
+          : `${settings.storeName} do'koniga xush kelibsiz! Do'konni ochish uchun pastdagi tugma orqali telefon raqamingizni yuboring.`,
+        reply_markup: contactKeyboard(isRu),
+      }).catch(() => false);
+      return sent ? c.json({ ok: true }) : c.json({ ok: false }, 502);
+    }
+    if (botApi) {
       const canOpenWebApp = /^https:\/\//i.test(webAppUrl);
       const messagePayload: {
         chat_id: number;
@@ -1125,20 +1652,12 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
           }]],
         };
       }
-      const sendResult = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(messagePayload),
-      }).catch(() => null);
+      const sent = await botApi('sendMessage', messagePayload).catch(() => false);
       // A malformed Mini App URL must never prevent the bot from replying.
-      if (sendResult && !sendResult.ok && messagePayload.reply_markup) {
-        const fallback = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ chat_id: chatId, text: replyText }),
-        }).catch(() => null);
-        if (!fallback?.ok) return c.json({ ok: false }, 502);
-      } else if (!sendResult?.ok) {
+      if (!sent && messagePayload.reply_markup) {
+        const fallback = await botApi('sendMessage', { chat_id: chatId, text: replyText }).catch(() => false);
+        if (!fallback) return c.json({ ok: false }, 502);
+      } else if (!sent) {
         return c.json({ ok: false }, 502);
       }
     }
@@ -1149,7 +1668,67 @@ export function createApp(repo: StoreRepository, getEnv: (c?: unknown) => Worker
   return app;
 }
 
-export async function runScheduledTasks(repo: StoreRepository, env: WorkerEnv): Promise<{ released: number; sent: number }> {
+const contactKeyboard = (ru: boolean) => ({
+  keyboard: [[{ text: ru ? '📱 Отправить номер' : '📱 Telefon raqamni yuborish', request_contact: true }]],
+  resize_keyboard: true,
+  one_time_keyboard: true,
+});
+
+/** Order text short enough for a photo caption (1024 characters). */
+function captionFor(order: Order, footer: string | undefined, buyer: Awaited<ReturnType<StoreRepository['getUser']>>) {
+  for (const items of [10, 4, 1, 0]) {
+    const text = formatAdminOrderMessage(order, footer, buyer, items);
+    if (text.replace(/<[^>]+>/g, '').length <= 1024) return text;
+  }
+  return `#${order.publicOrderCode}`;
+}
+
+async function loadReceipt(repo: StoreRepository, env: WorkerEnv, order: Order): Promise<Blob | null> {
+  if (!order.receiptKey) return null;
+  const type = order.receiptMime ?? 'image/jpeg';
+  if (env.MEDIA_BUCKET) {
+    const object = await env.MEDIA_BUCKET.get(order.receiptKey);
+    return object ? new Blob([await object.arrayBuffer()], { type }) : null;
+  }
+  const stored = await repo.getReceiptBytes(order.receiptKey);
+  return stored ? new Blob([stored.data as unknown as BlobPart], { type }) : null;
+}
+
+let webhookChecked = false;
+/**
+ * Order buttons only work if the webhook receives callback_query updates. Older setups
+ * registered it for 'message' only, so add callback_query once per isolate if missing.
+ */
+async function ensureWebhookAcceptsButtons(env: WorkerEnv) {
+  const token = env.TELEGRAM_BOT_TOKEN;
+  if (webhookChecked || !token || token.includes('REPLACE_WITH')) return;
+  webhookChecked = true;
+  const api = `https://api.telegram.org/bot${token}`;
+  const info = await fetch(`${api}/getWebhookInfo`, { signal: AbortSignal.timeout(5000) })
+    .then((r) => r.json() as Promise<{ ok?: boolean; result?: { url?: string; allowed_updates?: string[] } }>)
+    .catch(() => null);
+  const url = info?.result?.url;
+  const allowed = info?.result?.allowed_updates ?? [];
+  // A webhook on another host belongs to another deployment; leave it alone.
+  if (url && env.WEBAPP_URL && new URL(url).host !== new URL(env.WEBAPP_URL).host) return;
+  // No webhook at all: register this deployment. Never take over a webhook set elsewhere.
+  const target = url || (env.WEBAPP_URL?.startsWith('https://') ? new URL('/api/telegram/webhook', env.WEBAPP_URL).href : '');
+  if (!info?.ok || !target || (url && (allowed.length === 0 || allowed.includes('callback_query')))) return;
+  await fetch(`${api}/setWebhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    signal: AbortSignal.timeout(5000),
+    body: JSON.stringify({
+      url: target,
+      allowed_updates: [...new Set([...allowed, 'message', 'callback_query'])],
+      ...(env.TELEGRAM_WEBHOOK_SECRET ? { secret_token: env.TELEGRAM_WEBHOOK_SECRET } : {}),
+    }),
+  }).catch(() => null);
+}
+
+export async function runScheduledTasks(repo: StoreRepository, env: WorkerEnv, botApiOverride?: BotApiCaller): Promise<{ released: number; sent: number }> {
+  const botApi = botApiOverride ?? tokenBotApi(env);
+  if (!botApiOverride) await ensureWebhookAcceptsButtons(env).catch(() => { webhookChecked = false; });
   const released = await repo.releaseExpiredReservations();
   const pending = (await repo.listPendingNotifications()).slice(0, 20);
   const adminIds = parseAdminIds(env.TELEGRAM_ADMIN_IDS);
@@ -1158,20 +1737,57 @@ export async function runScheduledTasks(repo: StoreRepository, env: WorkerEnv): 
   // Limit parallel Telegram calls to stay within Workers' connection limit.
   for (let offset = 0; offset < pending.length; offset += 5) {
     const results = await Promise.all(pending.slice(offset, offset + 5).map(async (item) => {
-      if (item.eventType === 'new_order') {
+      if (item.eventType === 'new_order' || item.eventType === 'receipt_submitted') {
         const role = await repo.getAdminRole(item.recipientTelegramId, adminIds);
         if (role !== 'owner' && role !== 'admin') return { item, ok: true, delivered: false };
       }
-      if (!env.TELEGRAM_BOT_TOKEN || env.TELEGRAM_BOT_TOKEN.includes('REPLACE_WITH')) {
-        return { item, ok: true, delivered: false };
+      if (!botApi) {
+        return { item, ok: false, delivered: false };
       }
-      const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(5000),
-        body: JSON.stringify({ chat_id: item.recipientTelegramId, text: item.messageText }),
-      }).catch(() => null);
-      const ok = Boolean(response?.ok);
+      const adminUrl = env.WEBAPP_URL?.startsWith('https://') ? new URL('/admin', env.WEBAPP_URL).href : undefined;
+      let text = item.messageText;
+      let keyboard: Array<Array<Record<string, unknown>>> | undefined;
+      let photo: Blob | null = null;
+      let caption = '';
+      const isAdminAlert = item.eventType === 'new_order' || item.eventType === 'receipt_submitted';
+      if (item.orderId && !isAdminAlert) {
+        // A buyer's status update: link straight to the order.
+        if (env.WEBAPP_URL?.startsWith('https://')) {
+          keyboard = [[{ text: '📦 Buyurtmani ochish', web_app: { url: new URL(`/orders/${item.orderId}`, env.WEBAPP_URL).href } }]];
+        }
+      } else if (item.orderId) {
+        // Build from the order's current state, so buttons never offer a stale action.
+        const order = await repo.getOrderById(item.orderId);
+        if (order) {
+          const footer = item.eventType === 'receipt_submitted' ? '🧾 Mijoz to‘lov chekini yubordi' : undefined;
+          const buyer = await repo.getUser(order.userId);
+          text = formatAdminOrderMessage(order, footer, buyer);
+          if (item.eventType === 'receipt_submitted') {
+            photo = await loadReceipt(repo, env, order).catch(() => null);
+            caption = captionFor(order, footer, buyer);
+          }
+          keyboard = adminOrderKeyboard(order, adminUrl);
+        }
+      } else if (item.eventType === 'new_order' && adminUrl) {
+        keyboard = [[{ text: 'Buyurtmalarni ochish', web_app: { url: adminUrl } }]];
+      }
+      const extra = {
+        ...(isAdminAlert && item.orderId ? { parse_mode: 'HTML' } : {}),
+        ...(keyboard?.length ? { reply_markup: { inline_keyboard: keyboard } } : {}),
+      };
+      if (photo) {
+        // The receipt itself, with the order and its buttons underneath.
+        const base = { chat_id: item.recipientTelegramId, caption, ...extra };
+        const isImage = photo.type.startsWith('image/');
+        const delivered = (isImage && await botApi('sendPhoto', { ...base, photo }).catch(() => false))
+          || await botApi('sendDocument', { ...base, document: photo }).catch(() => false);
+        if (delivered) return { item, ok: true, delivered: true };
+      }
+      const ok = await botApi('sendMessage', {
+        chat_id: item.recipientTelegramId,
+        text,
+        ...extra,
+      }).catch(() => false);
       return { item, ok, delivered: ok };
     }));
     for (const { item, ok, delivered } of results) {
